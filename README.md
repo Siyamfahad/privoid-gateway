@@ -29,7 +29,7 @@
 
 <div align="center">
   <img src="docs/assets/grafana-dashboard.png" alt="Privoid Gateway Live Grafana Telemetry Dashboard on a Single RTX 3060 12 GB" width="100%">
-  <p><em>Live telemetry captured on a single 12 GB NVIDIA RTX 3060 across 210+ mixed production requests: <strong>474 PII entities redacted across 11 categories</strong>, <strong>45 prompt-injection attacks blocked</strong>, and <strong>100% local $0 inference</strong>.</em></p>
+  <p><em>Live Grafana telemetry captured during the 520-prompt RTX 3060 benchmark (<a href="benchmarks/results/rtx3060_live_520.json"><code>rtx3060_live_520.json</code></a>): <strong>43% local / 57% cloud split via <code>Privoid-Router-34M</code></strong>, <strong>809 PII entities redacted</strong>, <strong>26 prompt-injection attacks blocked</strong>, and <strong>$0.1318 saved</strong>.</em></p>
 </div>
 
 ---

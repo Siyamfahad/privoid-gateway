@@ -1,0 +1,14 @@
+# Prevent sending local GGUF weights and virtualenvs into Docker build context
+models/
+*.gguf
+*.onnx
+*.safetensors
+.venv/
+venv/
+.git/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+benchmarks/results/
+__pycache__/

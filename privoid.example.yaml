@@ -1,0 +1,94 @@
+# ==============================================================================
+# Privoid Gateway Configuration (privoid.example.yaml)
+# Copy to privoid.yaml: cp privoid.example.yaml privoid.yaml
+# Any field can be overridden via environment variables (see .env.example).
+# ==============================================================================
+
+gateway:
+  host: "0.0.0.0"
+  port: 8000
+  # "hybrid": Routes simple prompts locally ($0) and complex redacted prompts to cloud frontier
+  # "local_only": Strict air-gapped local mode; cloud backends are NEVER initialized or called
+  mode: "hybrid"
+  # When true, any unrecognized model name (e.g. "gpt-4o", "claude-3-5-sonnet") is intercepted
+  # and routed automatically through Privoid's 4-stage pipeline like "privoid-auto".
+  intercept_all_models: true
+  # Optional list of allowed Bearer API keys. Leave empty [] to disable auth on localhost.
+  api_keys:
+    - "privoid-local-key"
+  log_level: "INFO"
+  json_logs: true
+
+models_dir: "/models"
+
+guard:
+  enabled: true
+  endpoint: "http://guard-server:8081/v1"
+  model_name: "privoid-guard-0.8b"
+  hf_repo: "Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF"
+  hf_filename: "Privoid-Guard-Qwen3.5-0.8B-Q4_K_M.gguf"
+  # Injection probability score in [0.0, 1.0] at or above which requests are blocked with HTTP 400
+  # Per Privoid-Guard-0.8B calibration table, 0.99 achieves 0.934 F1 with <3% false-positive rate
+  threshold: 0.99
+  timeout_ms: 1500
+  # "fail_closed" returns HTTP 503 on guard timeout/error; "fail_open" logs warning and continues
+  on_timeout: "fail_closed"
+
+pii_redaction:
+  enabled: true
+  endpoint: "http://redact-server:8082/v1"
+  model_name: "privoid-redact-4b"
+  hf_repo: "Privoid-ai/Privoid-Redact-4B-GGUF"
+  hf_filename: "privoid-redact-qwen3-4b-instruct-2507-Q4_K_M.gguf"
+  timeout_ms: 4000
+  # Enable fast deterministic regex pre/fallback pass for emails, SSNs, cards, API keys, phones
+  regex_fallback: true
+  # Maximum length of a placeholder token like [CREDIT_CARD_12] buffered during SSE streaming
+  max_placeholder_length: 32
+  # On model timeout: "regex_only" safely falls back to deterministic regex; "fail_closed" returns 503
+  on_timeout: "regex_only"
+
+vault:
+  # Redis URL for ephemeral PII token mappings; falls back automatically to in-memory TTLVault
+  redis_url: "redis://redis:6379/0"
+  redis_enabled: true
+  ttl_seconds: 300
+  key_prefix: "privoid:vault:"
+  # Optional symmetric HMAC/XOR obfuscation secret for Redis-stored mappings (ephemeral defense-in-depth)
+  encryption_secret: ""
+
+router:
+  enabled: true
+  hf_repo: "Privoid-ai/Privoid-Router-34M"
+  hf_filename: "model.gguf"
+  tokenizer_filename: "tokenizer.json"
+  # Complexity score in [0.0, 1.0] at or above which "hybrid" mode routes to cloud frontier
+  frontier_threshold: 0.62
+  # Optional external HTTP classifier endpoint (leave empty for <15ms in-process CPU inference)
+  endpoint: ""
+  timeout_ms: 250
+
+backends:
+  local:
+    provider: "openai_compat"
+    base_url: "http://local-llm:8083/v1"
+    api_key: "local-no-key"
+    default_model: "qwen2.5-3b-instruct"
+    hf_repo: "Qwen/Qwen2.5-3B-Instruct-GGUF"
+    hf_filename: "qwen2.5-3b-instruct-q4_k_m.gguf"
+    timeout_seconds: 120.0
+    max_retries: 1
+
+  cloud:
+    # Supported providers: "openai_compat" (OpenAI, Gemini OpenAI-endpoint, Together, Groq) or "anthropic"
+    provider: "openai_compat"
+    base_url: "https://api.openai.com/v1"
+    api_key: ""
+    default_model: "gpt-4o"
+    timeout_seconds: 90.0
+    max_retries: 2
+    circuit_breaker_threshold: 5
+    circuit_breaker_reset_seconds: 30.0
+    # Frontier pricing used to compute X-Privoid-Cost-Saved-USD & Prometheus cost savings when routed locally
+    input_cost_per_1m_usd: 2.50
+    output_cost_per_1m_usd: 10.00

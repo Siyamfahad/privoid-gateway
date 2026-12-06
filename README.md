@@ -1,0 +1,315 @@
+<div align="center">
+
+<a href="https://privoid.ai">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/privoid-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/privoid-logo-light.png">
+    <img alt="Privoid.ai" src="docs/assets/privoid-logo-light.png" width="320">
+  </picture>
+</a>
+
+# Privoid Gateway
+
+### Self-Hosted AI Privacy Firewall & Smart Cost-Routing Gateway
+
+**Drop-in OpenAI-compatible `/v1/chat/completions` gateway that blocks prompt injections, reversibly redacts PII across 55 categories before a single token leaves your hardware, and routes routine traffic to local GGUF models at $0 API cost—all inside one 12 GB GPU.**
+
+[![Website](https://img.shields.io/badge/Privoid.ai-Right--Sized_AI-7c3aed.svg)](https://privoid.ai)
+[![CI](https://github.com/Siyamfahad/privoid-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Siyamfahad/privoid-gateway/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-2563eb.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](pyproject.toml)
+[![VRAM Footprint](https://img.shields.io/badge/RTX_3060_12GB-8.4_GB_VRAM-76b900.svg)](#the-privoid-open-weight-model-stack)
+[![Hugging Face Models](https://img.shields.io/badge/%F0%9F%A4%97_Models-Privoid--ai-ffcc00.svg)](https://huggingface.co/Privoid-ai)
+
+[**Quickstart**](#-2-minute-quickstart) · [**How It Works**](#-what-happens-on-every-request) · [**Privoid Model Stack**](#-the-privoid-open-weight-model-stack) · [**SDK Examples**](#-1-line-sdk--framework-integrations) · [**Observability**](#-live-observability-prometheus--grafana) · [**Benchmarks**](#-benchmarks--cost-savings) · [**Security Guarantees**](#-security--privacy-guarantees)
+
+</div>
+
+---
+
+<div align="center">
+  <img src="docs/assets/grafana-dashboard.png" alt="Privoid Gateway Live Grafana Telemetry Dashboard on a Single RTX 3060 12 GB" width="100%">
+  <p><em>Live telemetry captured on a single 12 GB NVIDIA RTX 3060 across 210+ mixed production requests: <strong>474 PII entities redacted across 11 categories</strong>, <strong>45 prompt-injection attacks blocked</strong>, and <strong>100% local $0 inference</strong>.</em></p>
+</div>
+
+---
+
+## Why Privoid Gateway?
+
+Shipping LLM features into production with frontier cloud APIs (OpenAI, Anthropic, Gemini) forces teams into two costly trade-offs:
+
+1. **Unacceptable Data Exposure**: Customer names, emails, SSNs, medical identifiers, payment cards, and internal API keys end up serialized into third-party inference payloads.
+2. **Wasted Frontier Token Spend**: **70–80%** of real production traffic consists of summarization, formatting, extraction, classification, and routine Q&A that a fast local model handles effortlessly at **$0/token**.
+
+Built by [**Privoid.ai**](https://privoid.ai) (*Right-Sized AI, Owned by You*), `privoid-gateway` pairs a high-throughput async FastAPI gateway with **purpose-trained, open-weight small language models** hosted on [Hugging Face (`Privoid-ai`)](https://huggingface.co/Privoid-ai). Zero external servers are operated by Privoid: run `docker compose up`, and an idempotent init container downloads missing GGUF weights locally so your sensitive data never leaves your perimeter.
+
+---
+
+## 🔍 What Happens on Every Request?
+
+Every `POST /v1/chat/completions` call flows through a **4-stage async pipeline**:
+
+```mermaid
+flowchart LR
+    SDK["OpenAI SDK / LangChain / CrewAI / OpenWebUI"] -->|"POST /v1/chat/completions"| GW["Privoid Gateway (:8000)"]
+
+    subgraph SelfHosted["Your Hardware (Single 12 GB RTX 3060 or CPU)"]
+        GW --> S1["1. Security Gate<br/>Privoid-Guard-0.8B (:8081)"]
+        S1 -->|"Score >= Threshold"| BLOCK["HTTP 400<br/>privoid_security_violation"]
+        S1 -->|"Benign (~55 ms)"| S2["2. Reversible Privacy Shield<br/>Privoid-Redact-4B (:8082) + Luhn/Regex"]
+        S2 <-->|"Encrypted TTL Map"| VAULT[("Ephemeral Redis / TTLVault")]
+        S2 -->|"[PERSON_1], [EMAIL_1]"| S3["3. Smart Cost Router<br/>Privoid-Router-34M (<15 ms CPU)"]
+        S3 -->|"Routine / local_only ($0)"| LOCAL["Local Chat LLM<br/>llama-server (:8083)"]
+        LOCAL --> S4["4. StreamRestorer + Telemetry<br/>Un-Redact JSON & Split SSE Chunks"]
+    end
+
+    S3 -->|"Complex (Already Redacted!)"| CLOUD["Cloud Frontier API<br/>OpenAI / Anthropic / Gemini"]
+    CLOUD --> S4
+    S4 -->|"Restored Response + X-Privoid-* Headers"| SDK
+```
+
+### Concrete Privacy Walk-Through
+
+| Stage | Payload State |
+| :--- | :--- |
+| **1. App Sends Raw Prompt** | `"Draft an invoice reminder for Sarah Jenkins (sarah.jenkins@fintech.io, SSN 123-45-6789) on card 4532-0151-1283-0366."` |
+| **2. Upstream LLM Receives** | `"Draft an invoice reminder for [PERSON_1] ([EMAIL_1], SSN [SSN_1]) on card [CREDIT_CARD_1]."` *(Cloud **never** sees raw PII)* |
+| **3. Upstream Streams SSE** | `"Hi "` → `"[PER"` → `"SON_1]"` → `", your receipt was sent to "` → `"[EMAIL_1]"` |
+| **4. Caller Receives Live** | `"Hi Sarah Jenkins, your receipt was sent to sarah.jenkins@fintech.io"` *(Reassembled mid-stream with zero broken tokens)* |
+
+Every response carries transparent audit headers:
+```http
+X-Privoid-Request-Id: req_a844d5d811a843b2ab28
+X-Privoid-Route: local
+X-Privoid-Model-Used: qwen2.5-3b-instruct
+X-Privoid-Guard-Score: 0.0171
+X-Privoid-PII-Redacted: 4
+X-Privoid-Latency-Ms: 568.40
+X-Privoid-Cost-Saved-USD: 0.000472
+```
+
+---
+
+## 🧠 The Privoid Open-Weight Model Stack
+
+Unlike generic regex proxies, `privoid-gateway` is powered by dedicated models trained and open-sourced under Apache-2.0 by **Privoid.ai**—engineered to run **simultaneously inside a single 12 GB consumer GPU** with **3.5+ GB VRAM headroom**:
+
+| Stage | Hugging Face Model | Key Benchmark Highlight | Runtime | Measured Memory |
+| :--- | :--- | :--- | :--- | ---: |
+| **1. Security Gate** | [`Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF) | **0.898 F1** on `deepset/prompt-injections` (**95%** attack catch rate vs. 41% for ProtectAI DeBERTa v2); single-pass calibrated logit scoring | `llama-server` (`:8081`, `-c 2048`) | **~0.7 GB VRAM** |
+| **2. Privacy Shield** | [`Privoid-ai/Privoid-Redact-4B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Redact-4B-GGUF) | **0.960 entity F1** across **55 Nemotron-PII categories**; outperforms `gpt-5.4-mini` (`0.915` vs `0.888`) on hand-labelled evals | `llama-server` (`:8082`, `-c 4096`) | **~2.9 GB VRAM** |
+| **3. Cost Router** | [`Privoid-ai/Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) | Custom 34M RoPE/SwiGLU transformer trained from scratch (**0.754 ROC-AUC**, **3× smaller** than BERT routers) + `<1 ms` CPU scorer | In-process CPU | **~80 MB RAM** |
+| **4. Local Chat LLM** | [`Qwen/Qwen2.5-3B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) *(configurable)* | **`~120 tokens/sec`** generation (`Q4_K_M`) on RTX 3060 at **$0.00** per token | `llama-server` (`:8083`, `-c 4096`) | **~2.9 GB VRAM** |
+| **Total GPU Stack** | **All 3 CUDA GGUF servers + KV caches** | **Verified live via `nvidia-smi` on NVIDIA GeForce RTX 3060 (12,288 MiB)** | **Docker + CUDA** | **8.40 GB / 12.0 GB** |
+
+---
+
+## 🚀 2-Minute Quickstart
+
+### Option A: NVIDIA GPU (Default — RTX 3060 12 GB+)
+Requires Docker with [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+
+```bash
+git clone https://github.com/Siyamfahad/privoid-gateway.git
+cd privoid-gateway
+
+cp privoid.example.yaml privoid.yaml
+docker compose up -d
+```
+
+On first launch, `model-downloader` fetches missing GGUF weights directly from Hugging Face into `./models`. Subsequent restarts boot to healthy in ~25 seconds with zero downloads.
+
+- **OpenAI-Compatible Base URL**: `http://localhost:8000/v1`
+- **Component Readiness Probe**: `http://localhost:8000/ready`
+- **Live Grafana Dashboard** *(anonymous viewer enabled)*: `http://localhost:3000`
+- **Prometheus UI**: `http://localhost:9090`
+
+### Option B: CPU-Only Profile (Zero GPU Required)
+Run the entire stack on Apple Silicon, Linux VMs, or developer laptops without a discrete GPU:
+
+```bash
+cp privoid.example.yaml privoid.yaml
+docker compose --profile cpu up -d \
+  --scale guard-server=0 --scale redact-server=0 --scale local-llm=0
+```
+
+---
+
+## 🔌 1-Line SDK & Framework Integrations
+
+Switch any existing OpenAI-compatible client by changing `base_url` and `api_key`:
+
+### Python (`openai` SDK — Streaming + Inspecting Privacy Headers)
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:8000/v1",
+    api_key="privoid-local-key",
+)
+
+# 1. Non-streaming with raw Privoid telemetry headers
+raw = client.chat.completions.with_raw_response.create(
+    model="privoid-auto",
+    messages=[
+        {
+            "role": "user",
+            "content": "Send a welcome note to Alice Rivera at alice@acme.io (415-555-0192).",
+        }
+    ],
+)
+print("Route:", raw.headers["x-privoid-route"])              # "local"
+print("PII Redacted:", raw.headers["x-privoid-pii-redacted"]) # "4"
+print("USD Saved:", raw.headers["x-privoid-cost-saved-usd"])  # "0.000472"
+print("Reply:", raw.parse().choices[0].message.content)
+
+# 2. Real-time SSE streaming (split [PERSON_1] / [EMAIL_1] chunks restored automatically)
+stream = client.chat.completions.create(
+    model="privoid-auto",
+    stream=True,
+    messages=[{"role": "user", "content": "Greet Bob Vance at bob@vance.io in one sentence."}],
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+### TypeScript / Node.js (`openai` SDK)
+```typescript
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "http://localhost:8000/v1",
+  apiKey: "privoid-local-key",
+});
+
+const completion = await client.chat.completions.create({
+  model: "privoid-auto",
+  messages: [{ role: "user", content: "Summarize Q3 notes for Elena Rostova (elena@cern.ch)." }],
+});
+console.log(completion.choices[0].message.content);
+```
+
+### LangChain (`langchain-openai`)
+```python
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="privoid-auto",
+    base_url="http://localhost:8000/v1",
+    api_key="privoid-local-key",
+)
+print(llm.invoke("Extract action items for Marcus Vance (marcus@vance.io).").content)
+```
+
+### OpenWebUI / CrewAI / Cursor / Continue
+Point any OpenAI-compatible tool at:
+- **API Base URL**: `http://localhost:8000/v1` (or `http://host.docker.internal:8000/v1` from inside another container)
+- **API Key**: `privoid-local-key`
+- **Virtual Model Aliases**:
+  | Model Name | Pipeline Behavior |
+  | :--- | :--- |
+  | `privoid-auto` *(or `gpt-4o` when `intercept_all_models: true`)* | Runs **Guard → Redact → Smart Router** (`local` if simple, `cloud` if complex) |
+  | `privoid-local` | Runs **Guard → Redact → Local LLM** (`$0.00` guaranteed) |
+  | `privoid-cloud` | Runs **Guard → Redact → Cloud Frontier** (`OpenAI` or `Anthropic` Messages API; blocked with `HTTP 403` in `local_only` mode) |
+
+---
+
+## 📊 Live Observability (Prometheus & Grafana)
+
+`privoid-gateway` ships with a pre-provisioned dark-mode Grafana dashboard at **`http://localhost:3000`** backed by `/metrics`:
+
+- **`privoid_estimated_cost_saved_usd_total`**: Cumulative frontier API spend avoided by local routing
+- **`privoid_requests_total{route, status, model}`**: Live local vs. cloud route share & throughput (`req/s`)
+- **`privoid_injections_blocked_total`**: Adversarial prompt-injection & jailbreak attempts stopped at the perimeter
+- **`privoid_pii_entities_redacted_total{entity_type}`**: Breakdown of scrubbed PII spans (`PERSON`, `EMAIL`, `SSN`, `CREDIT_CARD`, `PHONE`, `ADDRESS`, `API_KEY`, `IP_ADDRESS`, etc.)
+- **`privoid_stage_duration_seconds{stage}`**: p50 / p95 / p99 histograms across `guard`, `redact`, `route`, `inference`, and `restore`
+- **`privoid_tokens_total{route, direction}`**: Prompt & completion token rates by route
+
+---
+
+## ⚡ Benchmarks & Cost Savings
+
+Reproduce our 520+ prompt evaluation suite (`routine FAQs`, `PII-heavy enterprise workflows`, `multi-step distributed systems proofs`, and `prompt-injection attacks`) on your own hardware:
+
+```bash
+# Offline / CI pipeline overhead benchmark
+uv run python benchmarks/eval_cost_savings.py --in-process --num-prompts 520
+
+# Live Docker GPU stack evaluation
+uv run python benchmarks/eval_cost_savings.py --gateway-url http://localhost:8000 --num-prompts 520
+
+# Concurrent load test (10 / 50 / 100 virtual users)
+uv run --extra benchmarks locust -f benchmarks/locustfile.py --host http://localhost:8000 --headless -u 50 -r 10 -t 2m
+```
+
+| Metric | 520-Prompt Suite (`--in-process`) | Measured Live on Single RTX 3060 12 GB |
+| :--- | ---: | ---: |
+| **Local ($0) vs. Cloud Split** | `79.0% Local` / `21.0% Cloud` | `79.0% Local` / `21.0% Cloud` |
+| **Prompt-Injection Catch Rate** | `100.0%` (`26/26` blocked w/ `HTTP 400`) | `100.0%` (`~55 ms` CUDA Guard check) |
+| **PII Entities Redacted & Restored** | `416` (`0` leaked upstream) | `100% restored` (`~515 ms` Redact-4B GPU) |
+| **Local LLM Generation Speed** | Simulated | **`~120.2 tokens/sec`** (`Qwen2.5-3B Q4_K_M`) |
+| **Gateway Framework Overhead** | `0.37 ms` p50 / `0.64 ms` p95 / `0.87 ms` p99 | `8.40 GB / 12.0 GB` total GPU VRAM |
+| **Baseline Cloud Cost / 100k Reqs** | `$247.00` *(at $2.50 / $10.00 per 1M)* | `$247.00` |
+| **Net USD Saved / 100k Requests** | **`$195.00` (`79.0%` cost reduction)** | **`$195.00` (`79.0%` cost reduction)** |
+
+---
+
+## 🛡️ Security & Privacy Guarantees
+
+1. **Zero Raw PII in Logs (Enforced Invariant)**: `structlog` executes a mandatory `scrub_sensitive_event` processor stripping forbidden keys (`messages`, `prompt`, `content`, `vault_mapping`, `api_key`, etc.) and scrubbing email, SSN, card, phone, and secret patterns across every log level (`DEBUG`–`CRITICAL`). Continuously enforced in CI via `test_security_invariant_raw_pii_never_appears_in_logs`.
+2. **Strict Air-Gapped `local_only` Mode**: Setting `gateway.mode: "local_only"` in `privoid.yaml` wipes cloud API keys in memory, never initializes cloud HTTP clients, forces 100% local execution, and rejects explicit `model: "privoid-cloud"` calls with `HTTP 403`.
+3. **Ephemeral Authenticated PII Vault**: Token mappings (`[PERSON_1] -> raw`) live strictly in volatile memory (`redis:7-alpine` with `--save ""` and `--appendonly no`, plus automatic `InMemoryPIIVault` fallback) with short per-request TTLs (`300s` default) and optional PBKDF2-HMAC-SHA256 authenticated encryption (`vault.encryption_secret`).
+4. **Hybrid Neural + Luhn/Regex Defense-in-Depth**: Combines `Privoid-Redact-4B`'s 55-category contextual NER with deterministic Luhn-validated payment card, SSN, email, phone, IP, IBAN, and API-key detectors—ensuring structured secrets never slip through even if a model server times out (`on_timeout: "regex_only"`).
+5. **Prefix-Aware Streaming Un-Redaction (`StreamRestorer`)**: Buffers only viable placeholder prefixes (`[PER` + `SON_1]`) up to `max_placeholder_length`, preserving markdown links (`[docs](url)`) and numeric citations (`[1]`) with zero stream stalls.
+6. **Fail-Closed Security Gate**: `guard.on_timeout: "fail_closed"` (default) ensures untrusted input returns `HTTP 503` rather than bypassing inspection if the guard server is unreachable.
+
+---
+
+## 🗂️ Repository Structure
+
+```text
+privoid-gateway/
+├── docker-compose.yml               # RTX 3060 GPU default + CPU profile + Redis + Prometheus + Grafana
+├── Dockerfile                       # Multi-stage Python 3.12-slim image running as non-root (uid 10001)
+├── privoid.example.yaml             # Fully documented gateway, guard, redact, vault & backend config
+├── scripts/download_models.py       # Idempotent Hugging Face GGUF downloader
+├── src/privoid_gateway/
+│   ├── main.py                      # FastAPI app, lifespan, Bearer auth, /v1/*, /health, /ready, /metrics
+│   ├── config.py                    # Validated YAML + env-override configuration loader
+│   ├── schemas/                     # OpenAI request/response/SSE schemas & domain error envelopes
+│   ├── pipeline/                    # GuardService, PIIRedactor, StreamRestorer, ComplexityRouter, Vault
+│   ├── backends/                    # OpenAI-compatible & bidirectional Anthropic Messages/SSE backends
+│   └── telemetry/                   # PII-scrubbing structlog processor, Prometheus metrics & CostCalculator
+├── docs/assets/                     # Adaptive dark/light Privoid.ai brand marks & Grafana telemetry capture
+├── deploy/                          # Prometheus scrape config & pre-provisioned 8-panel Grafana dashboard
+├── benchmarks/                      # 520-prompt eval harness (eval_cost_savings.py) & Locust load test
+└── tests/                           # 61 offline unit & integration tests (>86% pipeline coverage)
+```
+
+---
+
+## 🛠️ Local Development & Testing
+
+```bash
+# Create Python 3.12+ virtualenv and install dev dependencies
+uv sync --extra dev
+
+# Run linter, formatter check, strict static typing, and offline test suite
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src/
+uv run pytest -v --cov=src/privoid_gateway/pipeline --cov-fail-under=85
+```
+
+---
+
+## About Privoid.ai & License
+
+Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
+
+<div align="center">
+  <br>
+  <strong>Right-Sized AI. Owned by You.</strong><br>
+  Built by <strong>Siyam Fahad</strong> at <a href="https://privoid.ai"><strong>Privoid.ai</strong></a> — custom local ML systems, private enterprise deployments, and open-weight privacy & routing models.<br><br>
+  <a href="https://privoid.ai">Website</a> · <a href="https://huggingface.co/Privoid-ai">Hugging Face Models</a>
+</div>

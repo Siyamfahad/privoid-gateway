@@ -93,6 +93,7 @@ async def test_non_streaming_chat_completion_headers_and_pii_roundtrip(
 
     # Verify X-Privoid-* telemetry headers
     assert resp.headers["X-Privoid-Route"] == "local"
+    assert resp.headers["X-Privoid-Router-Mode"] == "heuristic_fallback"
     assert resp.headers["X-Privoid-Model-Used"] == "qwen2.5-3b-instruct"
     assert resp.headers["X-Privoid-Guard-Score"] == "0.0300"
     assert resp.headers["X-Privoid-PII-Redacted"] == "2"

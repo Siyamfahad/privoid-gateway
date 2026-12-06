@@ -90,9 +90,10 @@ class RouterSection(BaseModel):
 
     enabled: bool = True
     hf_repo: str = "Privoid-ai/Privoid-Router-34M"
-    hf_filename: str = "model.gguf"
+    hf_filename: str = "model.safetensors"
+    config_filename: str = "config.json"
     tokenizer_filename: str = "tokenizer.json"
-    frontier_threshold: float = Field(default=0.62, ge=0.0, le=1.0)
+    frontier_threshold: float = Field(default=0.585, ge=0.0, le=1.0)
     endpoint: str = ""
     timeout_ms: int = Field(default=250, ge=10, le=10000)
 

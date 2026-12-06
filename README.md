@@ -81,10 +81,12 @@ Every response carries transparent audit headers:
 ```http
 X-Privoid-Request-Id: req_a844d5d811a843b2ab28
 X-Privoid-Route: local
+X-Privoid-Router-Mode: neural_34m
 X-Privoid-Model-Used: qwen2.5-3b-instruct
 X-Privoid-Guard-Score: 0.0171
 X-Privoid-PII-Redacted: 4
-X-Privoid-Latency-Ms: 568.40
+X-Privoid-Latency-Ms: 403.57
+X-Privoid-Stage-Timings-Ms: guard=140.93,redact=150.38,route=23.27,inference=830.77,restore=0.01
 X-Privoid-Cost-Saved-USD: 0.000472
 ```
 
@@ -98,7 +100,7 @@ Unlike generic regex proxies, `privoid-gateway` is powered by dedicated models t
 | :--- | :--- | :--- | :--- | ---: |
 | **1. Security Gate** | [`Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF) | **0.898 F1** on `deepset/prompt-injections` (**95%** attack catch rate vs. 41% for ProtectAI DeBERTa v2); single-pass calibrated logit scoring | `llama-server` (`:8081`, `-c 2048`) | **~0.7 GB VRAM** |
 | **2. Privacy Shield** | [`Privoid-ai/Privoid-Redact-4B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Redact-4B-GGUF) | **0.960 entity F1** across **55 Nemotron-PII categories**; outperforms `gpt-5.4-mini` (`0.915` vs `0.888`) on hand-labelled evals | `llama-server` (`:8082`, `-c 4096`) | **~2.9 GB VRAM** |
-| **3. Cost Router** | [`Privoid-ai/Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) | Custom 34M RoPE/SwiGLU transformer trained from scratch (**0.754 ROC-AUC**, **3× smaller** than BERT routers) + `<1 ms` CPU scorer | In-process CPU | **~80 MB RAM** |
+| **3. Cost Router** | [`Privoid-ai/Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) | Custom 34M RoPE/SwiGLU transformer trained from scratch (**0.754 ROC-AUC** on held-out `n=5,000`, **3× smaller** than BERT routers); native float32 Safetensors CPU inference | In-process CPU (`neural_34m`) | **~80 MB RAM** |
 | **4. Local Chat LLM** | [`Qwen/Qwen2.5-3B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) *(configurable)* | **`~120 tokens/sec`** generation (`Q4_K_M`) on RTX 3060 at **$0.00** per token | `llama-server` (`:8083`, `-c 4096`) | **~2.9 GB VRAM** |
 | **Total GPU Stack** | **All 3 CUDA GGUF servers + KV caches** | **Verified live via `nvidia-smi` on NVIDIA GeForce RTX 3060 (12,288 MiB)** | **Docker + CUDA** | **8.40 GB / 12.0 GB** |
 
@@ -232,25 +234,41 @@ Point any OpenAI-compatible tool at:
 Reproduce our 520+ prompt evaluation suite (`routine FAQs`, `PII-heavy enterprise workflows`, `multi-step distributed systems proofs`, and `prompt-injection attacks`) on your own hardware:
 
 ```bash
-# Offline / CI pipeline overhead benchmark
+# Offline / CI synthetic pipeline overhead harness (mocked backends)
 uv run python benchmarks/eval_cost_savings.py --in-process --num-prompts 520
 
-# Live Docker GPU stack evaluation
-uv run python benchmarks/eval_cost_savings.py --gateway-url http://localhost:8000 --num-prompts 520
+# Live Docker GPU stack evaluation (saves raw artifact to benchmarks/results/rtx3060_live_520.json)
+uv run python benchmarks/eval_cost_savings.py \
+  --gateway-url http://localhost:8000 \
+  --num-prompts 520 \
+  --concurrency 3 \
+  --max-tokens 64 \
+  --json-file benchmarks/results/rtx3060_live_520.json
 
 # Concurrent load test (10 / 50 / 100 virtual users)
 uv run --extra benchmarks locust -f benchmarks/locustfile.py --host http://localhost:8000 --headless -u 50 -r 10 -t 2m
 ```
 
-| Metric | 520-Prompt Suite (`--in-process`) | Measured Live on Single RTX 3060 12 GB |
+Raw measured output from the 520-prompt RTX 3060 run is committed at [`benchmarks/results/rtx3060_live_520.json`](benchmarks/results/rtx3060_live_520.json):
+
+| Metric | Synthetic CI Harness (`520 prompts`, Mock Backends) | Measured Live on Single RTX 3060 12 GB (`concurrency=3`, `max_tokens=64`) |
 | :--- | ---: | ---: |
-| **Local ($0) vs. Cloud Split** | `79.0% Local` / `21.0% Cloud` | `79.0% Local` / `21.0% Cloud` |
-| **Prompt-Injection Catch Rate** | `100.0%` (`26/26` blocked w/ `HTTP 400`) | `100.0%` (`~55 ms` CUDA Guard check) |
-| **PII Entities Redacted & Restored** | `416` (`0` leaked upstream) | `100% restored` (`~515 ms` Redact-4B GPU) |
-| **Local LLM Generation Speed** | Simulated | **`~120.2 tokens/sec`** (`Qwen2.5-3B Q4_K_M`) |
-| **Gateway Framework Overhead** | `0.37 ms` p50 / `0.64 ms` p95 / `0.87 ms` p99 | `8.40 GB / 12.0 GB` total GPU VRAM |
-| **Baseline Cloud Cost / 100k Reqs** | `$247.00` *(at $2.50 / $10.00 per 1M)* | `$247.00` |
-| **Net USD Saved / 100k Requests** | **`$195.00` (`79.0%` cost reduction)** | **`$195.00` (`79.0%` cost reduction)** |
+| **Active Router Mode** | `heuristic_fallback` *(no weights in CI)* | **`neural_34m`** (`Privoid-Router-34M` `model.safetensors`, `494/494` routed) |
+| **Local ($0) vs. Cloud Split** | `79.0% Local` / `21.0% Cloud` | **`42.7% Local` (`211`) / `57.3% Cloud` (`283`)** |
+| **Synthetic Injection Smoke Catch** | `26/26` (`100.0%` on built-in smoke prompts) | **`26/26`** (`100.0%` on built-in smoke prompts; see public external benchmarks below) |
+| **PII Entities Redacted & Restored** | `416` *(mock NER + regex)* | **`809` entities** *(live `Privoid-Redact-4B` + Luhn/regex)* |
+| **Stage 1: Guard Latency (`p50 / p95 / p99`)** | `0.21 ms` / `0.36 ms` / `0.48 ms` | **`140.93 ms` / `290.26 ms` / `337.27 ms`** |
+| **Stage 2: Redact Latency (`p50 / p95 / p99`)** | `0.15 ms` / `0.28 ms` / `0.39 ms` | **`150.38 ms` / `2587.67 ms` / `2876.78 ms`** |
+| **Stage 3: Router-34M CPU (`p50 / p95 / p99`)** | `0.02 ms` / `0.05 ms` / `0.09 ms` | **`23.27 ms` / `68.50 ms` / `77.85 ms`** *(~6.5 ms unloaded)* |
+| **Stage 4: LLM Inference (`p50 / p95 / p99`)** | `0.09 ms` / `0.18 ms` / `0.26 ms` | **`830.77 ms` / `1300.04 ms` / `1358.20 ms`** |
+| **Stage 5: Vault Un-Redact (`p50 / p95 / p99`)** | `0.00 ms` / `0.01 ms` / `0.02 ms` | **`0.00 ms` / `0.44 ms` / `1.61 ms`** |
+| **Total Pipeline Overhead (`p50 / p95 / p99`)** | `0.36 ms` / `0.57 ms` / `0.69 ms` | **`403.57 ms` / `2801.00 ms` / `3043.30 ms`** |
+| **End-to-End Latency (`p50 / p95 / p99`)** | `28.31 ms` / `38.12 ms` / `44.50 ms` | **`1251.32 ms` / `3919.92 ms` / `4222.35 ms`** |
+| **Local LLM Throughput (`Qwen2.5-3B Q4_K_M`)** | Simulated | **`80.9 tok/s` per-req p50** (`90.4 tok/s` aggregate; `~120 tok/s` single-stream) |
+| **Baseline Cloud Cost / 100k Reqs** | `$247.00` *(220 mock out tokens)* | **`$69.41`** *(`35,632` prompt + `27,187` completion tokens at $2.50/$10 per 1M)* |
+| **Net USD Saved / 100k Requests** | `$195.00` (`79.0%` synthetic split) | **`$25.34` (`36.5%` saved)** *(scales proportionally with longer completions)* |
+
+> **Note on Public External Benchmarks vs. Synthetic Smoke Prompts**: The `26/26` injection rows above reflect deterministic adversarial smoke prompts inside `eval_cost_savings.py`. On held-out external public datasets never seen during training, [`Privoid-Guard-0.8B`](https://huggingface.co/Privoid-ai/Privoid-Guard-Qwen3.5-0.8B) achieves **0.898 F1** (`0.984 ROC-AUC`, `95.4%` recall) on `deepset/prompt-injections` and **0.934 F1** at `threshold=0.99` on `jackhhao/jailbreak-classification`; [`Privoid-Redact-4B`](https://huggingface.co/Privoid-ai/Privoid-Redact-4B-GGUF) achieves **0.960 entity F1** on `nvidia/Nemotron-PII`; and [`Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) achieves **0.754 ROC-AUC** (`47.3%` frontier call share, **49.6%** modeled API cost reduction) on its held-out `n=5,000` `routellm/gpt4_dataset` test split.
 
 ---
 

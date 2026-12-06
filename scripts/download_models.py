@@ -66,23 +66,34 @@ def collect_required_artifacts(config: PrivoidConfig) -> list[ModelArtifact]:
 
     if config.router.enabled and not config.router.endpoint:
         router_slug = config.router.hf_repo.split("/")[-1]
-        artifacts.append(
-            ModelArtifact(
-                component="router_weights",
-                repo_id=config.router.hf_repo,
-                filename=config.router.hf_filename,
-                subdir=router_slug,
-                optional=True,
-            )
-        )
-        artifacts.append(
-            ModelArtifact(
-                component="router_tokenizer",
-                repo_id=config.router.hf_repo,
-                filename=config.router.tokenizer_filename,
-                subdir=router_slug,
-                optional=True,
-            )
+        artifacts.extend(
+            [
+                ModelArtifact(
+                    component="router_weights",
+                    repo_id=config.router.hf_repo,
+                    filename=config.router.hf_filename,
+                    subdir=router_slug,
+                ),
+                ModelArtifact(
+                    component="router_config",
+                    repo_id=config.router.hf_repo,
+                    filename=config.router.config_filename,
+                    subdir=router_slug,
+                ),
+                ModelArtifact(
+                    component="router_tokenizer",
+                    repo_id=config.router.hf_repo,
+                    filename=config.router.tokenizer_filename,
+                    subdir=router_slug,
+                ),
+                ModelArtifact(
+                    component="router_model_code",
+                    repo_id=config.router.hf_repo,
+                    filename="privoid_model.py",
+                    subdir=router_slug,
+                    optional=True,
+                ),
+            ]
         )
 
     return artifacts

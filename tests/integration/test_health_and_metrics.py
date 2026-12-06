@@ -40,6 +40,7 @@ async def test_health_ready_models_and_metrics_endpoints(sample_config: PrivoidC
             assert ready_json["status"] == "ready"
             assert ready_json["components"]["guard"] == "healthy"
             assert ready_json["components"]["redact"] == "healthy"
+            assert ready_json["components"]["router"] == "heuristic_fallback"
             assert ready_json["components"]["local_llm"] == "healthy"
             assert ready_json["components"]["redis"] == "disabled"
 

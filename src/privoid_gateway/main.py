@@ -163,15 +163,21 @@ def build_runtime(
 
 def build_privoid_headers(trace: PipelineTrace) -> dict[str, str]:
     """Construct `X-Privoid-*` telemetry headers attached to every chat completion response."""
-    return {
+    headers = {
         "X-Privoid-Request-Id": trace.request_id,
         "X-Privoid-Route": trace.route.target,
+        "X-Privoid-Router-Mode": trace.route.router_mode,
         "X-Privoid-Model-Used": trace.route.model_used,
         "X-Privoid-Guard-Score": f"{trace.guard.score:.4f}",
         "X-Privoid-PII-Redacted": str(trace.redact_count),
         "X-Privoid-Latency-Ms": f"{trace.overhead_ms:.2f}",
         "X-Privoid-Cost-Saved-USD": f"{trace.cost_saved_usd:.6f}",
     }
+    if trace.stage_timings_ms:
+        headers["X-Privoid-Stage-Timings-Ms"] = ",".join(
+            f"{k}={v:.2f}" for k, v in trace.stage_timings_ms.items()
+        )
+    return headers
 
 
 def _get_runtime(request: Request) -> GatewayRuntime:
@@ -221,6 +227,7 @@ def create_app(
             guard_enabled=resolved_config.guard.enabled,
             pii_redaction_enabled=resolved_config.pii_redaction.enabled,
             router_enabled=resolved_config.router.enabled,
+            router_backend=runtime.router.backend_mode,
             cloud_backend_initialized=runtime.cloud_backend is not None,
         )
         try:
@@ -308,6 +315,7 @@ def create_app(
                 if redact_ok
                 else ("disabled" if not runtime.config.pii_redaction.enabled else "unhealthy")
             ),
+            "router": runtime.router.backend_mode,
             "local_llm": "healthy" if local_ok else "unhealthy",
             "redis": (
                 "disabled"

@@ -32,8 +32,9 @@ models/
 *.gguf
 *.onnx
 
-# Benchmarks output
-benchmarks/results/
+# Benchmarks output (keep committed reference benchmark report)
+benchmarks/results/*
+!benchmarks/results/rtx3060_live_520.json
 
 # OS / IDE
 .DS_Store

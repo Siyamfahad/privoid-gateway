@@ -35,6 +35,9 @@ dependencies = [
     "structlog>=24.4.0",
     "prometheus-client>=0.21.0",
     "huggingface-hub>=0.26.0",
+    "numpy>=2.1.0",
+    "safetensors>=0.4.5",
+    "tokenizers>=0.20.0",
 ]
 
 [project.optional-dependencies]
@@ -93,6 +96,7 @@ disallow_untyped_defs = true
 module = [
     "onnxruntime.*",
     "tokenizers.*",
+    "safetensors.*",
 ]
 ignore_missing_imports = true
 

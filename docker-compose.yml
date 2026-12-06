@@ -289,6 +289,10 @@ services:
     environment:
       PRIVOID_CONFIG: /app/privoid.yaml
       REDIS_URL: redis://redis:6379/0
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      RAYON_NUM_THREADS: "2"
       PRIVOID_GATEWAY_API_KEY: ${PRIVOID_GATEWAY_API_KEY:-privoid-local-key}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

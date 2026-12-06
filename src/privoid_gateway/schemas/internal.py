@@ -48,6 +48,7 @@ class RouteDecision(BaseModel):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     reason: str
     model_used: str
+    router_mode: str = "heuristic_fallback"
     latency_ms: float = 0.0
 
 
@@ -62,6 +63,7 @@ class PipelineTrace(BaseModel):
     entity_counts: dict[str, int]
     route: RouteDecision
     overhead_ms: float
+    stage_timings_ms: dict[str, float] = Field(default_factory=dict)
     cost_saved_usd: float = 0.0
 
 

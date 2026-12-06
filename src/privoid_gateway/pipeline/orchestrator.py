@@ -132,6 +132,7 @@ class PipelineOrchestrator:
             )
 
             overhead_ms = round(pre_inference_ms + restore_ms, 2)
+            infer_ms = round(infer_elapsed * 1000.0, 2)
             trace = PipelineTrace(
                 request_id=req_id,
                 guard=guard_result,
@@ -139,6 +140,13 @@ class PipelineOrchestrator:
                 entity_counts=redact_result.entity_counts,
                 route=route_decision,
                 overhead_ms=overhead_ms,
+                stage_timings_ms={
+                    "guard": round(guard_result.latency_ms, 2),
+                    "redact": round(redact_result.latency_ms, 2),
+                    "route": round(route_decision.latency_ms, 2),
+                    "inference": infer_ms,
+                    "restore": round(restore_ms, 2),
+                },
                 cost_saved_usd=cost_saved,
             )
 
@@ -216,6 +224,11 @@ class PipelineOrchestrator:
                 entity_counts=redact_result.entity_counts,
                 route=route_decision,
                 overhead_ms=overhead_ms,
+                stage_timings_ms={
+                    "guard": round(guard_result.latency_ms, 2),
+                    "redact": round(redact_result.latency_ms, 2),
+                    "route": round(route_decision.latency_ms, 2),
+                },
                 cost_saved_usd=initial_cost_saved,
             )
 

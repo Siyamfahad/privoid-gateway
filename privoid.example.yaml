@@ -60,10 +60,11 @@ vault:
 router:
   enabled: true
   hf_repo: "Privoid-ai/Privoid-Router-34M"
-  hf_filename: "model.gguf"
+  hf_filename: "model.safetensors"
+  config_filename: "config.json"
   tokenizer_filename: "tokenizer.json"
-  # Complexity score in [0.0, 1.0] at or above which "hybrid" mode routes to cloud frontier
-  frontier_threshold: 0.62
+  # Calibrated complexity score in [0.0, 1.0] at or above which "hybrid" mode routes to cloud frontier
+  frontier_threshold: 0.585
   # Optional external HTTP classifier endpoint (leave empty for <15ms in-process CPU inference)
   endpoint: ""
   timeout_ms: 250

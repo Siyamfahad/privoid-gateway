@@ -15,7 +15,8 @@ def test_load_example_yaml_defaults() -> None:
     assert cfg.gateway.mode == "hybrid"
     assert cfg.guard.threshold == 0.99
     assert cfg.pii_redaction.enabled is True
-    assert cfg.router.frontier_threshold == 0.62
+    assert cfg.router.hf_filename == "model.safetensors"
+    assert cfg.router.frontier_threshold == 0.585
     assert cfg.backends.local.default_model == "qwen2.5-3b-instruct"
 
 

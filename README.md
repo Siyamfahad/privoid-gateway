@@ -158,8 +158,8 @@ raw = client.chat.completions.with_raw_response.create(
         }
     ],
 )
-print("Route:", raw.headers["x-privoid-route"])              # "local"
-print("PII Redacted:", raw.headers["x-privoid-pii-redacted"]) # "4"
+print("Route:", raw.headers["x-privoid-route"])  # "local"
+print("PII Redacted:", raw.headers["x-privoid-pii-redacted"])  # "4"
 print("USD Saved:", raw.headers["x-privoid-cost-saved-usd"])  # "0.000472"
 print("Reply:", raw.parse().choices[0].message.content)
 

@@ -1,0 +1,23 @@
+# Overlay used only to record the README demo GIF.
+# Inserts a transparent capture proxy between the gateway and the local LLM so the
+# recording can show what the model really receives. See scripts/demo/README.md.
+services:
+  capture-proxy:
+    image: privoid-gateway:latest
+    entrypoint: ["python", "-u", "/demo/capture_proxy.py"]
+    environment:
+      UPSTREAM_HOST: local-llm
+      UPSTREAM_PORT: "8083"
+      CAPTURE_LOG: /demo/out/upstream.jsonl
+    volumes:
+      - ./scripts/demo:/demo
+    expose:
+      - "8090"
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  gateway:
+    depends_on:
+      capture-proxy:
+        condition: service_started

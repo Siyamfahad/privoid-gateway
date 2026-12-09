@@ -10,16 +10,16 @@
 
 # Privoid Gateway
 
-### Self-Hosted AI Privacy Firewall & Smart Cost-Routing Gateway
+### Keep customer data out of your LLM calls. Change one line.
 
-**Drop-in OpenAI-compatible `/v1/chat/completions` gateway that blocks prompt injections, reversibly redacts PII across 55 categories before a single token leaves your hardware, and routes routine traffic to local GGUF models at $0 API cost—all inside one 12 GB GPU.**
+**A self-hosted, OpenAI-compatible gateway. It blocks prompt injections, swaps names, emails, cards and keys for placeholders before anything leaves your hardware, restores them in the reply as it streams back, and sends routine requests to a local model at $0. Everything runs on one 12 GB GPU.**
 
-[![Website](https://img.shields.io/badge/Privoid.ai-Right--Sized_AI-7c3aed.svg)](https://privoid.ai)
 [![CI](https://github.com/Siyamfahad/privoid-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Siyamfahad/privoid-gateway/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-2563eb.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](pyproject.toml)
-[![VRAM Footprint](https://img.shields.io/badge/RTX_3060_12GB-8.4_GB_VRAM-76b900.svg)](#the-privoid-open-weight-model-stack)
+[![VRAM Footprint](https://img.shields.io/badge/RTX_3060_12GB-6.6_GB_VRAM-76b900.svg)](#the-privoid-open-weight-model-stack)
 [![Hugging Face Models](https://img.shields.io/badge/%F0%9F%A4%97_Models-Privoid--ai-ffcc00.svg)](https://huggingface.co/Privoid-ai)
+[![Website](https://img.shields.io/badge/Privoid.ai-Right--Sized_AI-7c3aed.svg)](https://privoid.ai)
 
 [**Quickstart**](#-2-minute-quickstart) · [**How It Works**](#-what-happens-on-every-request) · [**Privoid Model Stack**](#-the-privoid-open-weight-model-stack) · [**SDK Examples**](#-1-line-sdk--framework-integrations) · [**Observability**](#-live-observability-prometheus--grafana) · [**Benchmarks**](#-benchmarks--cost-savings) · [**Security Guarantees**](#-security--privacy-guarantees)
 
@@ -28,8 +28,8 @@
 ---
 
 <div align="center">
-  <img src="docs/assets/grafana-dashboard.png" alt="Privoid Gateway Live Grafana Telemetry Dashboard on a Single RTX 3060 12 GB" width="100%">
-  <p><em>Live Grafana telemetry captured during the 520-prompt RTX 3060 benchmark (<a href="benchmarks/results/rtx3060_live_520.json"><code>rtx3060_live_520.json</code></a>): <strong>43% local / 57% cloud split via <code>Privoid-Router-34M</code></strong>, <strong>809 PII entities redacted</strong>, <strong>26 prompt-injection attacks blocked</strong>, and <strong>$0.1318 saved</strong>.</em></p>
+  <img src="docs/assets/privoid-demo.gif" alt="A prompt with a name, email and card number goes through privoid-gateway: the model receives placeholders, streams them back split across tokens, and the app receives the real values. A jailbreak prompt is then blocked with HTTP 400." width="100%">
+  <p><em>A real request on one RTX 3060, recorded with <a href="scripts/demo"><code>scripts/demo</code></a>: what the app sent, what the model actually received, the model's raw tokens, and what the app got back. The stream is slowed down so you can read it; the real one took 0.36 s, and the gateway added 52 ms.</em></p>
 </div>
 
 ---
@@ -38,8 +38,8 @@
 
 Shipping LLM features into production with frontier cloud APIs (OpenAI, Anthropic, Gemini) forces teams into two costly trade-offs:
 
-1. **Unacceptable Data Exposure**: Customer names, emails, SSNs, medical identifiers, payment cards, and internal API keys end up serialized into third-party inference payloads.
-2. **Wasted Frontier Token Spend**: **70–80%** of real production traffic consists of summarization, formatting, extraction, classification, and routine Q&A that a fast local model handles effortlessly at **$0/token**.
+1. **Data exposure**: customer names, emails, SSNs, medical identifiers, payment cards and internal API keys end up inside third-party inference payloads.
+2. **Paying frontier prices for routine work**: a lot of production traffic is summarization, formatting, extraction and simple Q&A that a small local model can handle. In our 520-prompt benchmark, `Privoid-Router-34M` sent **45%** of requests to a local model at **$0/token** ([raw results](benchmarks/results/rtx3060_live_520.json)).
 
 Built by [**Privoid.ai**](https://privoid.ai) (*Right-Sized AI, Owned by You*), `privoid-gateway` pairs a high-throughput async FastAPI gateway with **purpose-trained, open-weight small language models** hosted on [Hugging Face (`Privoid-ai`)](https://huggingface.co/Privoid-ai). Zero external servers are operated by Privoid: run `docker compose up`, and an idempotent init container downloads missing GGUF weights locally so your sensitive data never leaves your perimeter.
 
@@ -56,7 +56,7 @@ flowchart LR
     subgraph SelfHosted["Your Hardware (Single 12 GB RTX 3060 or CPU)"]
         GW --> S1["1. Security Gate<br/>Privoid-Guard-0.8B (:8081)"]
         S1 -->|"Score >= Threshold"| BLOCK["HTTP 400<br/>privoid_security_violation"]
-        S1 -->|"Benign (~55 ms)"| S2["2. Reversible Privacy Shield<br/>Privoid-Redact-4B (:8082) + Luhn/Regex"]
+        S1 -->|"Benign (~55 ms)"| S2["2. Reversible Privacy Shield<br/>ONNX NER or Privoid-Redact-4B + Luhn/Regex"]
         S2 <-->|"Encrypted TTL Map"| VAULT[("Ephemeral Redis / TTLVault")]
         S2 -->|"[PERSON_1], [EMAIL_1]"| S3["3. Smart Cost Router<br/>Privoid-Router-34M (<15 ms CPU)"]
         S3 -->|"Routine / local_only ($0)"| LOCAL["Local Chat LLM<br/>llama-server (:8083)"]
@@ -94,15 +94,15 @@ X-Privoid-Cost-Saved-USD: 0.000472
 
 ## 🧠 The Privoid Open-Weight Model Stack
 
-Unlike generic regex proxies, `privoid-gateway` is powered by dedicated models trained and open-sourced under Apache-2.0 by **Privoid.ai**—engineered to run **simultaneously inside a single 12 GB consumer GPU** with **3.5+ GB VRAM headroom**:
+Unlike generic regex proxies, `privoid-gateway` is powered by dedicated models trained and open-sourced under Apache-2.0 by **Privoid.ai**—engineered to run **simultaneously inside a single 12 GB consumer GPU** with **5+ GB VRAM headroom**:
 
 | Stage | Hugging Face Model | Key Benchmark Highlight | Runtime | Measured Memory |
 | :--- | :--- | :--- | :--- | ---: |
-| **1. Security Gate** | [`Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF) | **0.898 F1** on `deepset/prompt-injections` (**95%** attack catch rate vs. 41% for ProtectAI DeBERTa v2); single-pass calibrated logit scoring | `llama-server` (`:8081`, `-c 2048`) | **~0.7 GB VRAM** |
-| **2. Privacy Shield** | [`Privoid-ai/Privoid-Redact-4B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Redact-4B-GGUF) | **0.960 entity F1** across **55 Nemotron-PII categories**; outperforms `gpt-5.4-mini` (`0.915` vs `0.888`) on hand-labelled evals | `llama-server` (`:8082`, `-c 4096`) | **~2.9 GB VRAM** |
-| **3. Cost Router** | [`Privoid-ai/Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) | Custom 34M RoPE/SwiGLU transformer trained from scratch (**0.754 ROC-AUC** on held-out `n=5,000`, **3× smaller** than BERT routers); native float32 Safetensors CPU inference | In-process CPU (`neural_34m`) | **~80 MB RAM** |
-| **4. Local Chat LLM** | [`Qwen/Qwen2.5-3B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) *(configurable)* | **`~120 tokens/sec`** generation (`Q4_K_M`) on RTX 3060 at **$0.00** per token | `llama-server` (`:8083`, `-c 4096`) | **~2.9 GB VRAM** |
-| **Total GPU Stack** | **All 3 CUDA GGUF servers + KV caches** | **Verified live via `nvidia-smi` on NVIDIA GeForce RTX 3060 (12,288 MiB)** | **Docker + CUDA** | **8.40 GB / 12.0 GB** |
+| **1. Security Gate** | [`Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Guard-Qwen3.5-0.8B-GGUF) | **0.898 F1** on `deepset/prompt-injections` (**95%** attack catch rate vs. 41% for ProtectAI DeBERTa v2); 1-token prefill logit scoring w/ 32-slot continuous batching | `llama-server` (`:8081`, `-fa on`) | **~0.8 GB VRAM** |
+| **2. Privacy Shield** | [`Xenova/bert-base-NER`](https://huggingface.co/Xenova/bert-base-NER) INT8 ONNX *(default)* or [`Privoid-ai/Privoid-Redact-4B-GGUF`](https://huggingface.co/Privoid-ai/Privoid-Redact-4B-GGUF) | **`16 ms` p50 / `54 ms` p95** in-process INT8 ONNX token-classifier + Luhn/regex (`0 GB` VRAM, concurrent via `asyncio.gather`), or 55-category `Redact-4B` (`0.960` Nemotron-PII F1) via `--profile llm-redact` | In-process C++ ONNX *(or `:8082`)* | **~110 MB RAM** *(0 GB VRAM)* |
+| **3. Cost Router** | [`Privoid-ai/Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) | Custom 34M RoPE/SwiGLU transformer trained from scratch (**0.754 ROC-AUC** on held-out `n=5,000`, **3× smaller** than BERT routers); C++ ONNX / float32 Safetensors CPU inference | In-process CPU (`neural_34m`) | **~80 MB RAM** |
+| **4. Local Chat LLM** | [`Qwen/Qwen2.5-3B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) *(configurable)* | **`135.9 tok/s` aggregate** (`~120 tok/s` single-stream, 32-slot Flash Attention) on RTX 3060 at **$0.00** per token | `llama-server` (`:8083`, `-fa on`) | **~3.4 GB VRAM** |
+| **Total GPU Stack** | **Guard + Local LLM + 32-slot KV caches** | **Verified live via `nvidia-smi` on NVIDIA GeForce RTX 3060 (12,288 MiB)** | **Docker + CUDA** | **6.64 GB / 12.0 GB** |
 
 ---
 
@@ -220,6 +220,11 @@ Point any OpenAI-compatible tool at:
 
 `privoid-gateway` ships with a pre-provisioned dark-mode Grafana dashboard at **`http://localhost:3000`** backed by `/metrics`:
 
+<div align="center">
+  <img src="docs/assets/grafana-dashboard.png" alt="Privoid Gateway Grafana dashboard during the 520-prompt RTX 3060 benchmark" width="100%">
+  <p><em>The dashboard during a 520-prompt benchmark run on one RTX 3060.</em></p>
+</div>
+
 - **`privoid_estimated_cost_saved_usd_total`**: Cumulative frontier API spend avoided by local routing
 - **`privoid_requests_total{route, status, model}`**: Live local vs. cloud route share & throughput (`req/s`)
 - **`privoid_injections_blocked_total`**: Adversarial prompt-injection & jailbreak attempts stopped at the perimeter
@@ -251,22 +256,30 @@ uv run --extra benchmarks locust -f benchmarks/locustfile.py --host http://local
 
 Raw measured output from the 520-prompt RTX 3060 run is committed at [`benchmarks/results/rtx3060_live_520.json`](benchmarks/results/rtx3060_live_520.json):
 
-| Metric | Synthetic CI Harness (`520 prompts`, Mock Backends) | Measured Live on Single RTX 3060 12 GB (`concurrency=3`, `max_tokens=64`) |
+| Metric | Synthetic CI Harness (`520 prompts`, Mock Backends) | Measured Live on Single RTX 3060 12 GB (`concurrency=8`, `max_tokens=64`) |
 | :--- | ---: | ---: |
-| **Active Router Mode** | `heuristic_fallback` *(no weights in CI)* | **`neural_34m`** (`Privoid-Router-34M` `model.safetensors`, `494/494` routed) |
-| **Local ($0) vs. Cloud Split** | `79.0% Local` / `21.0% Cloud` | **`42.7% Local` (`211`) / `57.3% Cloud` (`283`)** |
+| **Active Router Mode** | `heuristic_fallback` *(no weights in CI)* | **`neural_34m`** (`Privoid-Router-34M`, `494/494` routed) |
+| **Local ($0) vs. Cloud Split** | `79.0% Local` / `21.0% Cloud` | **`45.1% Local` (`223`) / `54.9% Cloud` (`271`)** |
 | **Synthetic Injection Smoke Catch** | `26/26` (`100.0%` on built-in smoke prompts) | **`26/26`** (`100.0%` on built-in smoke prompts; see public external benchmarks below) |
-| **PII Entities Redacted & Restored** | `416` *(mock NER + regex)* | **`809` entities** *(live `Privoid-Redact-4B` + Luhn/regex)* |
-| **Stage 1: Guard Latency (`p50 / p95 / p99`)** | `0.21 ms` / `0.36 ms` / `0.48 ms` | **`140.93 ms` / `290.26 ms` / `337.27 ms`** |
-| **Stage 2: Redact Latency (`p50 / p95 / p99`)** | `0.15 ms` / `0.28 ms` / `0.39 ms` | **`150.38 ms` / `2587.67 ms` / `2876.78 ms`** |
-| **Stage 3: Router-34M CPU (`p50 / p95 / p99`)** | `0.02 ms` / `0.05 ms` / `0.09 ms` | **`23.27 ms` / `68.50 ms` / `77.85 ms`** *(~6.5 ms unloaded)* |
-| **Stage 4: LLM Inference (`p50 / p95 / p99`)** | `0.09 ms` / `0.18 ms` / `0.26 ms` | **`830.77 ms` / `1300.04 ms` / `1358.20 ms`** |
-| **Stage 5: Vault Un-Redact (`p50 / p95 / p99`)** | `0.00 ms` / `0.01 ms` / `0.02 ms` | **`0.00 ms` / `0.44 ms` / `1.61 ms`** |
-| **Total Pipeline Overhead (`p50 / p95 / p99`)** | `0.36 ms` / `0.57 ms` / `0.69 ms` | **`403.57 ms` / `2801.00 ms` / `3043.30 ms`** |
-| **End-to-End Latency (`p50 / p95 / p99`)** | `28.31 ms` / `38.12 ms` / `44.50 ms` | **`1251.32 ms` / `3919.92 ms` / `4222.35 ms`** |
-| **Local LLM Throughput (`Qwen2.5-3B Q4_K_M`)** | Simulated | **`80.9 tok/s` per-req p50** (`90.4 tok/s` aggregate; `~120 tok/s` single-stream) |
-| **Baseline Cloud Cost / 100k Reqs** | `$247.00` *(220 mock out tokens)* | **`$69.41`** *(`35,632` prompt + `27,187` completion tokens at $2.50/$10 per 1M)* |
-| **Net USD Saved / 100k Requests** | `$195.00` (`79.0%` synthetic split) | **`$25.34` (`36.5%` saved)** *(scales proportionally with longer completions)* |
+| **PII Entities Redacted & Restored** | `416` *(mock NER + regex)* | **`485` entities** *(INT8 ONNX NER + Luhn/regex)* |
+| **Stage 1: Guard Latency (`p50 / p95 / p99`)** | `0.21 ms` / `0.36 ms` / `0.48 ms` | **`77.23 ms` / `233.37 ms` / `520.88 ms`** *(concurrent w/ Redact)* |
+| **Stage 2: Redact Latency (`p50 / p95 / p99`)** | `0.15 ms` / `0.28 ms` / `0.39 ms` | **`16.23 ms` / `53.62 ms` / `63.86 ms`** *(48× faster than 4B JSON decode)* |
+| **Stage 3: Router-34M CPU (`p50 / p95 / p99`)** | `0.02 ms` / `0.05 ms` / `0.09 ms` | **`16.31 ms` / `52.85 ms` / `56.06 ms`** |
+| **Stage 4: LLM Inference (`p50 / p95 / p99`)** | `0.09 ms` / `0.18 ms` / `0.26 ms` | **`2925.32 ms` / `4533.10 ms` / `4759.83 ms`** *(8-way batched 64-tok decode)* |
+| **Stage 5: Vault Un-Redact (`p50 / p95 / p99`)** | `0.00 ms` / `0.01 ms` / `0.02 ms` | **`0.00 ms` / `0.04 ms` / `0.05 ms`** |
+| **Total Pipeline Overhead (`p50 / p95 / p99`)** | `0.36 ms` / `0.57 ms` / `0.69 ms` | **`111.46 ms` / `254.88 ms` / `539.43 ms`** |
+| **Local LLM Throughput (`Qwen2.5-3B Q4_K_M`)** | Simulated | **`135.9 tok/s` aggregate** (`~120 tok/s` single-stream; `6,800 MiB` VRAM) |
+| **Baseline Cloud Cost / 100k Reqs** | `$247.00` *(220 mock out tokens)* | **`$68.50`** *(`34,513` prompt + `26,990` completion tokens at $2.50/$10 per 1M)* |
+| **Net USD Saved / 100k Requests** | `$195.00` (`79.0%` synthetic split) | **`$27.49` (`40.1%` saved)** *(scales proportionally with longer completions)* |
+
+### Locust Concurrency Load Test (RTX 3060 12 GB — 25 & 50 Concurrent Users)
+
+Measured via `uv run locust -f benchmarks/locustfile.py --host http://localhost:8000 --headless`:
+
+| Concurrent Users | Sustained Throughput | Error Rate | Gateway Pipeline `p50` (`X-Privoid-Latency-Ms`) | Gateway Pipeline `p95` | Prompt-Injection Block `p50 / p95` | SSE Stream TTFT `p50` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **25 Users** | `15.0 req/s` (`900 req/min`) | **`0.00%`** (`0/528`) | **`51 ms`** | **`140 ms`** *(<300 ms)* | `41 ms` / `120 ms` | `82 ms` |
+| **50 Users** | `25.7 req/s` (`1,540 req/min`) | **`0.00%`** (`0/890`) | **`89 ms`** | **`290 ms`** *(<300 ms)* | `80 ms` / `310 ms` | `230 ms` |
 
 > **Note on Public External Benchmarks vs. Synthetic Smoke Prompts**: The `26/26` injection rows above reflect deterministic adversarial smoke prompts inside `eval_cost_savings.py`. On held-out external public datasets never seen during training, [`Privoid-Guard-0.8B`](https://huggingface.co/Privoid-ai/Privoid-Guard-Qwen3.5-0.8B) achieves **0.898 F1** (`0.984 ROC-AUC`, `95.4%` recall) on `deepset/prompt-injections` and **0.934 F1** at `threshold=0.99` on `jackhhao/jailbreak-classification`; [`Privoid-Redact-4B`](https://huggingface.co/Privoid-ai/Privoid-Redact-4B-GGUF) achieves **0.960 entity F1** on `nvidia/Nemotron-PII`; and [`Privoid-Router-34M`](https://huggingface.co/Privoid-ai/Privoid-Router-34M) achieves **0.754 ROC-AUC** (`47.3%` frontier call share, **49.6%** modeled API cost reduction) on its held-out `n=5,000` `routellm/gpt4_dataset` test split.
 
@@ -277,7 +290,7 @@ Raw measured output from the 520-prompt RTX 3060 run is committed at [`benchmark
 1. **Zero Raw PII in Logs (Enforced Invariant)**: `structlog` executes a mandatory `scrub_sensitive_event` processor stripping forbidden keys (`messages`, `prompt`, `content`, `vault_mapping`, `api_key`, etc.) and scrubbing email, SSN, card, phone, and secret patterns across every log level (`DEBUG`–`CRITICAL`). Continuously enforced in CI via `test_security_invariant_raw_pii_never_appears_in_logs`.
 2. **Strict Air-Gapped `local_only` Mode**: Setting `gateway.mode: "local_only"` in `privoid.yaml` wipes cloud API keys in memory, never initializes cloud HTTP clients, forces 100% local execution, and rejects explicit `model: "privoid-cloud"` calls with `HTTP 403`.
 3. **Ephemeral Authenticated PII Vault**: Token mappings (`[PERSON_1] -> raw`) live strictly in volatile memory (`redis:7-alpine` with `--save ""` and `--appendonly no`, plus automatic `InMemoryPIIVault` fallback) with short per-request TTLs (`300s` default) and optional PBKDF2-HMAC-SHA256 authenticated encryption (`vault.encryption_secret`).
-4. **Hybrid Neural + Luhn/Regex Defense-in-Depth**: Combines `Privoid-Redact-4B`'s 55-category contextual NER with deterministic Luhn-validated payment card, SSN, email, phone, IP, IBAN, and API-key detectors—ensuring structured secrets never slip through even if a model server times out (`on_timeout: "regex_only"`).
+4. **Hybrid Neural + Luhn/Regex Defense-in-Depth**: Combines contextual NER (the INT8 ONNX model by default, or `Privoid-Redact-4B`'s 55 categories) with deterministic Luhn-validated payment card, SSN, email, phone, IP, IBAN, and API-key detectors—ensuring structured secrets never slip through even if a model server times out (`on_timeout: "regex_only"`).
 5. **Prefix-Aware Streaming Un-Redaction (`StreamRestorer`)**: Buffers only viable placeholder prefixes (`[PER` + `SON_1]`) up to `max_placeholder_length`, preserving markdown links (`[docs](url)`) and numeric citations (`[1]`) with zero stream stalls.
 6. **Fail-Closed Security Gate**: `guard.on_timeout: "fail_closed"` (default) ensures untrusted input returns `HTTP 503` rather than bypassing inspection if the guard server is unreachable.
 
@@ -291,6 +304,7 @@ privoid-gateway/
 ├── Dockerfile                       # Multi-stage Python 3.12-slim image running as non-root (uid 10001)
 ├── privoid.example.yaml             # Fully documented gateway, guard, redact, vault & backend config
 ├── scripts/download_models.py       # Idempotent Hugging Face GGUF downloader
+├── scripts/demo/                    # Capture proxy + renderer that produced the README demo GIF
 ├── src/privoid_gateway/
 │   ├── main.py                      # FastAPI app, lifespan, Bearer auth, /v1/*, /health, /ready, /metrics
 │   ├── config.py                    # Validated YAML + env-override configuration loader
@@ -319,9 +333,31 @@ uv run mypy src/
 uv run pytest -v --cov=src/privoid_gateway/pipeline --cov-fail-under=85
 ```
 
+### Re-record the demo GIF
+
+The GIF at the top is rendered from a real run, not mocked. A small proxy sits between the gateway and the local LLM and records what the model receives and streams back:
+
+```bash
+uv run python scripts/demo/run_capture.py --config-only
+PRIVOID_CONFIG_FILE=./scripts/demo/out/privoid.record.yaml \
+  docker compose -f docker-compose.yml -f scripts/demo/compose.record.yml up -d
+uv run python scripts/demo/run_capture.py            # writes scripts/demo/out/capture.json
+uv run --with pillow python scripts/demo/render_gif.py
+```
+
+The renderer replays the captured tokens through the gateway's own `StreamRestorer` and stops if the result differs from what the app actually received.
+
 ---
 
-## About Privoid.ai & License
+## Contributing
+
+Issues and pull requests are welcome, especially new PII detectors, backend adapters, and benchmark results from other GPUs. If the gateway is useful to you, a ⭐ helps other people find it.
+
+## Running this on regulated data?
+
+[Privoid.ai](https://privoid.ai) builds and benchmarks private AI deployments like this one for teams that can't send data to a third-party API, or want to stop paying frontier prices for routine work. We start with a free cost teardown.
+
+## License
 
 Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 

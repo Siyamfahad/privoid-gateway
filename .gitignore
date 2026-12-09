@@ -41,3 +41,6 @@ benchmarks/results/*
 Thumbs.db
 .vscode/
 .idea/
+
+# Demo recording output (scripts/demo)
+scripts/demo/out/

@@ -33,6 +33,7 @@ class OpenAICompatBackend(LLMBackend):
         timeout_seconds: float = 90.0,
         max_retries: int = 2,
         enable_retries: bool = True,
+        cache_prompt: bool = False,
         circuit_breaker_threshold: int = 5,
         circuit_breaker_reset_seconds: float = 30.0,
     ) -> None:
@@ -42,6 +43,7 @@ class OpenAICompatBackend(LLMBackend):
         self._client = http_client
         self._timeout = timeout_seconds
         self._max_retries = max_retries if enable_retries else 0
+        self._cache_prompt = cache_prompt
         self._breaker = CircuitBreaker(
             name=name,
             failure_threshold=circuit_breaker_threshold,
@@ -57,6 +59,8 @@ class OpenAICompatBackend(LLMBackend):
     def _serialize_request(self, request: ChatCompletionRequest, *, stream: bool) -> dict[str, Any]:
         payload = request.model_dump(exclude_none=True)
         payload["stream"] = stream
+        if self._cache_prompt:
+            payload.setdefault("cache_prompt", True)
         return payload
 
     async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:

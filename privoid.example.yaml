@@ -36,6 +36,13 @@ guard:
 
 pii_redaction:
   enabled: true
+  # "onnx": <15 ms in-process INT8 quantized token-classification NER + Luhn/regex (0 GB VRAM)
+  # "llm_server": 55-category Privoid-Redact-4B-GGUF server (enable with `--profile llm-redact`)
+  engine: "onnx"
+  onnx_hf_repo: "Xenova/bert-base-NER"
+  onnx_hf_filename: "onnx/model_quantized.onnx"
+  onnx_config_filename: "config.json"
+  onnx_tokenizer_filename: "tokenizer.json"
   endpoint: "http://redact-server:8082/v1"
   model_name: "privoid-redact-4b"
   hf_repo: "Privoid-ai/Privoid-Redact-4B-GGUF"

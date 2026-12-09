@@ -70,9 +70,10 @@ class GuardService:
                 {"role": "user", "content": f"Text to check:\n<<<\n{clipped_text}\n>>>"},
             ],
             "temperature": 0.0,
-            "max_tokens": 8,
+            "max_tokens": 1,
             "logprobs": True,
             "top_logprobs": 5,
+            "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
             "stream": False,
         }

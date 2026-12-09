@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -16,8 +17,10 @@ from privoid_gateway.pipeline.router import ComplexityRouter
 from privoid_gateway.pipeline.vault import AbstractPIIVault
 from privoid_gateway.schemas.internal import (
     BackendUnavailableError,
+    GuardResult,
     PipelineTrace,
     PrivoidError,
+    RedactResult,
     RouteDecision,
 )
 from privoid_gateway.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
@@ -26,6 +29,7 @@ from privoid_gateway.telemetry.metrics import (
     CostCalculator,
     estimate_tokens,
     record_cost_saved,
+    record_pii_redacted,
     record_request,
     record_stage_duration,
     record_tokens,
@@ -76,12 +80,9 @@ class PipelineOrchestrator:
         pipeline_started = time.perf_counter()
 
         try:
-            # Stage 1: Security Gate
-            guard_result = await self._guard.inspect(request.messages, request_id=req_id)
-
-            # Stage 2: Reversible Privacy Shield
-            redact_result = await self._redactor.redact_messages(
-                request.messages, request_id=req_id
+            # Stages 1 & 2 run concurrently: Guard (GPU) + Redact (CPU ONNX / Redact server)
+            guard_result, redact_result, mapping = await self._run_guard_and_redact(
+                request, request_id=req_id
             )
             redacted_request = request.model_copy(update={"messages": redact_result.messages})
 
@@ -101,7 +102,8 @@ class PipelineOrchestrator:
 
             # Stage 4b: Reversible Un-Redaction + Cost Telemetry
             restore_started = time.perf_counter()
-            mapping = await self._vault.retrieve(req_id) if redact_result.redacted_count > 0 else {}
+            if not mapping and redact_result.redacted_count > 0:
+                mapping = await self._vault.retrieve(req_id)
             restored_response = self._restore_completion_response(raw_response, mapping)
             restore_ms = (time.perf_counter() - restore_started) * 1000.0
 
@@ -182,9 +184,8 @@ class PipelineOrchestrator:
         pipeline_started = time.perf_counter()
 
         try:
-            guard_result = await self._guard.inspect(request.messages, request_id=req_id)
-            redact_result = await self._redactor.redact_messages(
-                request.messages, request_id=req_id
+            guard_result, redact_result, mapping = await self._run_guard_and_redact(
+                request, request_id=req_id
             )
             redacted_request = request.model_copy(update={"messages": redact_result.messages})
             route_decision = await self._router.route(redacted_request, request_id=req_id)
@@ -193,8 +194,6 @@ class PipelineOrchestrator:
             upstream_request = redacted_request.model_copy(
                 update={"model": route_decision.model_used, "stream": True}
             )
-
-            mapping = await self._vault.retrieve(req_id) if redact_result.redacted_count > 0 else {}
             overhead_ms = round((time.perf_counter() - pipeline_started) * 1000.0, 2)
 
             prompt_tokens_est = estimate_tokens(
@@ -400,6 +399,38 @@ class PipelineOrchestrator:
                 code="cloud_backend_unavailable",
             )
         return self._cloud_backend
+
+    async def _run_guard_and_redact(
+        self,
+        request: ChatCompletionRequest,
+        *,
+        request_id: str,
+    ) -> tuple[GuardResult, RedactResult, dict[str, str]]:
+        """Execute Security Gate and PII Redaction concurrently via asyncio.gather."""
+        guard_task = asyncio.create_task(
+            self._guard.inspect(request.messages, request_id=request_id)
+        )
+        redact_task = asyncio.create_task(
+            self._redactor.redact_with_mapping(request.messages, request_id=request_id)
+        )
+        try:
+            guard_result, (redact_result, mapping) = await asyncio.gather(guard_task, redact_task)
+        except Exception:
+            for task in (guard_task, redact_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(guard_task, redact_task, return_exceptions=True)
+            raise
+
+        if mapping:
+            await self._vault.store(
+                request_id=request_id,
+                mapping=mapping,
+                ttl_seconds=self._config.vault.ttl_seconds,
+            )
+            record_pii_redacted(redact_result.entity_counts)
+
+        return guard_result, redact_result, mapping
 
     @staticmethod
     def _restore_completion_response(

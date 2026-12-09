@@ -119,7 +119,11 @@ async def test_pii_redactor_deterministic_multi_turn_and_vault_roundtrip() -> No
     )
 
     vault = InMemoryPIIVault(default_ttl_seconds=300)
-    cfg = PIIRedactionSection(endpoint="http://redact.test/v1", regex_fallback=True)
+    cfg = PIIRedactionSection(
+        engine="llm_server",
+        endpoint="http://redact.test/v1",
+        regex_fallback=True,
+    )
     messages = [
         ChatMessage(
             role="user",
@@ -183,6 +187,7 @@ async def test_pii_redactor_disabled_fail_closed_and_health_fallback() -> None:
     respx.get("http://redact.test/v1/models").mock(return_value=httpx.Response(200))
 
     fail_closed_cfg = PIIRedactionSection(
+        engine="llm_server",
         endpoint="http://redact.test/v1",
         on_timeout="fail_closed",
     )
@@ -203,6 +208,7 @@ async def test_pii_redactor_falls_back_to_regex_on_model_timeout() -> None:
     )
     vault = InMemoryPIIVault()
     cfg = PIIRedactionSection(
+        engine="llm_server",
         endpoint="http://redact.test/v1",
         timeout_ms=100,
         regex_fallback=True,
@@ -222,3 +228,138 @@ async def test_pii_redactor_falls_back_to_regex_on_model_timeout() -> None:
     assert "bob@corp.io" not in redacted_text
     assert "[SSN_1]" in redacted_text
     assert "[EMAIL_1]" in redacted_text
+
+
+async def test_pii_redactor_onnx_engine_with_mocked_classifier_and_fallback() -> None:
+    from unittest.mock import MagicMock
+
+    from privoid_gateway.pipeline.redact import DetectedEntity
+
+    vault = InMemoryPIIVault()
+    cfg = PIIRedactionSection(engine="onnx", regex_fallback=True)
+
+    async with httpx.AsyncClient() as client:
+        # 1. Without ONNX weights on disk -> falls back cleanly to regex
+        redactor = PIIRedactor(cfg, vault, client, models_dir="./nonexistent_ner_dir")
+        assert redactor.backend_mode == "regex_fallback"
+        assert await redactor.health_check() is True
+        res_fb = await redactor.redact_messages(
+            [ChatMessage(role="user", content="Ping alice@acme.io today")],
+            request_id="req_onnx_fb",
+        )
+        assert res_fb.used_fallback is True
+        assert "[EMAIL_1]" in res_fb.messages[0].extract_text()
+
+        # 2. With active ONNX NER runtime -> combines neural NER + regex in <15ms
+        mock_ner = MagicMock()
+        mock_ner.extract.return_value = [
+            DetectedEntity(entity_type="PERSON", value="Evelyn Vance"),
+            DetectedEntity(entity_type="COMPANY_NAME", value="Acme Corp"),
+        ]
+        redactor._onnx_ner = mock_ner
+        redactor._backend_mode = "onnx_ner"
+        res_onnx = await redactor.redact_messages(
+            [
+                ChatMessage(
+                    role="user",
+                    content="Meet Evelyn Vance at Acme Corp (evelyn@acme.io).",
+                )
+            ],
+            request_id="req_onnx_ok",
+        )
+        assert res_onnx.used_fallback is False
+        assert res_onnx.redacted_count == 3
+        scrubbed = res_onnx.messages[0].extract_text()
+        assert "Evelyn Vance" not in scrubbed
+        assert "Acme Corp" not in scrubbed
+        assert "evelyn@acme.io" not in scrubbed
+        assert "[PERSON_1]" in scrubbed
+        assert "[COMPANY_NAME_1]" in scrubbed
+        assert "[EMAIL_1]" in scrubbed
+
+
+def test_onnx_token_classifier_ner_bio_span_merging_and_word_boundaries(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    import numpy as np
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    from privoid_gateway.pipeline.redact import OnnxTokenClassifierNER
+
+    folder = Path(str(tmp_path)) / "bert-base-NER"
+    onnx_dir = folder / "onnx"
+    onnx_dir.mkdir(parents=True, exist_ok=True)
+    onnx_file = onnx_dir / "model_quantized.onnx"
+    onnx_file.write_bytes(b"fake-onnx-header")
+
+    cfg = {
+        "id2label": {
+            "0": "O",
+            "1": "B-MISC",
+            "2": "I-MISC",
+            "3": "B-PER",
+            "4": "I-PER",
+            "5": "B-ORG",
+            "6": "I-ORG",
+            "7": "B-LOC",
+            "8": "I-LOC",
+        }
+    }
+    (folder / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    vocab = {
+        "[UNK]": 0,
+        "Meet": 1,
+        "Dr": 2,
+        ".": 3,
+        "Clara": 4,
+        "Oswald": 5,
+        "at": 6,
+        "Acme": 7,
+        "Corp": 8,
+        "in": 9,
+        "Austin": 10,
+    }
+    tok = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tok.pre_tokenizer = Whitespace()  # type: ignore[assignment]
+    tok.save(str(folder / "tokenizer.json"))
+
+    # Tokens for "Meet Dr . Clara Oswald at Acme Corp in Austin":
+    # 0:Meet(O), 1:Dr(B-PER), 2:.(O bridge), 3:Clara(I-PER), 4:Oswald(I-PER),
+    # 5:at(O), 6:Acme(B-ORG), 7:Corp(I-ORG), 8:in(O), 9:Austin(B-LOC)
+    tag_seq = [0, 3, 0, 4, 4, 0, 5, 6, 0, 7]
+    logits = np.zeros((1, len(tag_seq), 9), dtype=np.float32)
+    for idx, label_id in enumerate(tag_seq):
+        logits[0, idx, label_id] = 10.0
+
+    fake_sess = MagicMock()
+    inp_ids = MagicMock()
+    inp_ids.name = "input_ids"
+    inp_mask = MagicMock()
+    inp_mask.name = "attention_mask"
+    inp_tt = MagicMock()
+    inp_tt.name = "token_type_ids"
+    fake_sess.get_inputs.return_value = [inp_ids, inp_mask, inp_tt]
+    fake_sess.run.return_value = [logits]
+
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: fake_sess)
+
+    ner = OnnxTokenClassifierNER(
+        onnx_path=onnx_file,
+        config_path=folder / "config.json",
+        tokenizer_path=folder / "tokenizer.json",
+    )
+    assert ner.extract("   ") == []
+    entities = ner.extract("Meet Dr. Clara Oswald at Acme Corp in Austin")
+    pairs = [(e.entity_type, e.value) for e in entities]
+    assert ("PERSON", "Dr. Clara Oswald") in pairs
+    assert ("COMPANY_NAME", "Acme Corp") in pairs
+    assert ("ADDRESS", "Austin") in pairs

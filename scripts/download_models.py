@@ -48,13 +48,38 @@ def collect_required_artifacts(config: PrivoidConfig) -> list[ModelArtifact]:
         )
 
     if config.pii_redaction.enabled:
-        artifacts.append(
-            ModelArtifact(
-                component="pii_redaction",
-                repo_id=config.pii_redaction.hf_repo,
-                filename=config.pii_redaction.hf_filename,
+        if config.pii_redaction.engine == "onnx":
+            ner_slug = config.pii_redaction.onnx_hf_repo.split("/")[-1]
+            artifacts.extend(
+                [
+                    ModelArtifact(
+                        component="pii_redaction_onnx",
+                        repo_id=config.pii_redaction.onnx_hf_repo,
+                        filename=config.pii_redaction.onnx_hf_filename,
+                        subdir=ner_slug,
+                    ),
+                    ModelArtifact(
+                        component="pii_redaction_config",
+                        repo_id=config.pii_redaction.onnx_hf_repo,
+                        filename=config.pii_redaction.onnx_config_filename,
+                        subdir=ner_slug,
+                    ),
+                    ModelArtifact(
+                        component="pii_redaction_tokenizer",
+                        repo_id=config.pii_redaction.onnx_hf_repo,
+                        filename=config.pii_redaction.onnx_tokenizer_filename,
+                        subdir=ner_slug,
+                    ),
+                ]
             )
-        )
+        else:
+            artifacts.append(
+                ModelArtifact(
+                    component="pii_redaction",
+                    repo_id=config.pii_redaction.hf_repo,
+                    filename=config.pii_redaction.hf_filename,
+                )
+            )
 
     artifacts.append(
         ModelArtifact(
@@ -108,7 +133,7 @@ def ensure_artifact(
 ) -> Path | None:
     """Verify artifact exists locally, or download it atomically from Hugging Face."""
     target_dir = models_dir / artifact.subdir if artifact.subdir else models_dir
-    target_path = target_dir / Path(artifact.filename).name
+    target_path = target_dir / artifact.filename
 
     if target_path.is_file() and target_path.stat().st_size > 0:
         logger.info(
@@ -129,7 +154,7 @@ def ensure_artifact(
         )
         return target_path
 
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
 
     logger.info(
         "model_artifact_downloading",

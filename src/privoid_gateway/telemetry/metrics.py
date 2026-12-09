@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import math
+import os
 
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Histogram,
+    generate_latest,
+    multiprocess,
+)
 
 PRIVOID_REQUESTS_TOTAL = Counter(
     "privoid_requests_total",
@@ -98,5 +106,10 @@ def record_cost_saved(usd_amount: float) -> None:
 
 
 def render_prometheus_metrics() -> tuple[bytes, str]:
-    """Generate Prometheus exposition payload and media type."""
+    """Generate Prometheus exposition payload (supports multi-worker aggregation)."""
+    multiproc_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR", "").strip()
+    if multiproc_dir:
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)  # type: ignore[no-untyped-call]
+        return generate_latest(registry), CONTENT_TYPE_LATEST
     return generate_latest(), CONTENT_TYPE_LATEST

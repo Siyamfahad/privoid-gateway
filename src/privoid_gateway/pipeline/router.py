@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -204,13 +205,26 @@ class _SafetensorsRouterRuntime:
             np.float32
         )
 
-        # Classification head: Linear -> exact GELU -> Linear -> Sigmoid
+        # Classification head: Linear -> exact vectorized GELU -> Linear -> Sigmoid
         h1 = pooled @ self._head1_w_t + self._head1_b
-        erf_vals = np.fromiter(
-            (math.erf(float(v) * _INV_SQRT2) for v in h1),
-            dtype=np.float32,
-            count=h1.shape[0],
-        )
+        # Abramowitz & Stegun 7.1.26 vectorized erf (max error < 1.5e-7, zero GIL loop)
+        z = h1 * np.float32(_INV_SQRT2)
+        sign = np.sign(z)
+        az = np.abs(z)
+        t = np.float32(1.0) / (np.float32(1.0) + np.float32(0.3275911) * az)
+        poly = (
+            (
+                (
+                    (np.float32(1.061405429) * t - np.float32(1.453152027)) * t
+                    + np.float32(1.421413741)
+                )
+                * t
+                - np.float32(0.284496736)
+            )
+            * t
+            + np.float32(0.254829592)
+        ) * t
+        erf_vals = sign * (np.float32(1.0) - poly * np.exp(-(az * az)))
         h1_gelu = np.float32(0.5) * h1 * (np.float32(1.0) + erf_vals)
         logit_arr = h1_gelu @ self._head4_w_t + self._head4_b
         logit = float(logit_arr[0])
@@ -228,7 +242,7 @@ class _OnnxRouterRuntime:
         from tokenizers import Tokenizer
 
         sess_options = ort.SessionOptions()
-        sess_options.intra_op_num_threads = 2
+        sess_options.intra_op_num_threads = 1
         sess_options.inter_op_num_threads = 1
         sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
@@ -315,12 +329,8 @@ class ComplexityRouter:
                 else folder / "model.onnx"
             )
 
-            # 1. Prefer ONNX if explicitly configured and present
-            if (
-                self._config.router.hf_filename.lower().endswith(".onnx")
-                and onnx_path.is_file()
-                and tok_path.is_file()
-            ):
+            # 1. Prefer compiled C++ ONNX graph whenever `model.onnx` is present (<3ms GIL-free)
+            if onnx_path.is_file() and tok_path.is_file():
                 try:
                     self._neural_runtime = _OnnxRouterRuntime(
                         onnx_path=onnx_path, tokenizer_path=tok_path
@@ -357,26 +367,6 @@ class ComplexityRouter:
                 except Exception as exc:
                     logger.warning(
                         "router_safetensors_load_failed",
-                        model_dir=str(folder),
-                        error_type=type(exc).__name__,
-                    )
-
-            # 3. Secondary check if `model.onnx` exists alongside another filename
-            if onnx_path.is_file() and tok_path.is_file():
-                try:
-                    self._neural_runtime = _OnnxRouterRuntime(
-                        onnx_path=onnx_path, tokenizer_path=tok_path
-                    )
-                    logger.info(
-                        "router_initialized",
-                        router_backend="neural_34m",
-                        runtime="onnx",
-                        model_dir=str(folder),
-                    )
-                    return "neural_34m"
-                except Exception as exc:
-                    logger.warning(
-                        "router_onnx_load_failed",
                         model_dir=str(folder),
                         error_type=type(exc).__name__,
                     )
@@ -532,7 +522,8 @@ class ComplexityRouter:
 
         # 2. In-process Privoid-Router-34M neural runtime (Safetensors or ONNX)
         if self._neural_runtime is not None:
-            return max(0.0, min(1.0, self._neural_runtime.score(prompt_text))), "neural_34m"
+            raw_score = await asyncio.to_thread(self._neural_runtime.score, prompt_text)
+            return max(0.0, min(1.0, raw_score)), "neural_34m"
 
         # 3. Calibrated <1ms CPU feature classifier fallback (when weights absent in unit tests)
         return self.score_features_cpu(

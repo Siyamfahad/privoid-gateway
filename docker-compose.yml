@@ -53,10 +53,15 @@ services:
       - "-ngl"
       - "99"
       - "-c"
-      - "2048"
+      - "16384"
+      - "--flash-attn"
+      - "on"
+      - "--cont-batching"
+      - "--cache-reuse"
+      - "64"
       - "--jinja"
       - "--parallel"
-      - "2"
+      - "32"
     volumes:
       - ${PRIVOID_MODELS_HOST_DIR:-./models}:/models:ro
     expose:
@@ -78,6 +83,7 @@ services:
 
   redact-server:
     image: ghcr.io/ggml-org/llama.cpp:${LLAMA_IMAGE_TAG:-server-cuda}
+    profiles: ["llm-redact"]
     depends_on:
       model-downloader:
         condition: service_completed_successfully
@@ -91,10 +97,15 @@ services:
       - "-ngl"
       - "99"
       - "-c"
-      - "4096"
+      - "16384"
+      - "--flash-attn"
+      - "on"
+      - "--cont-batching"
+      - "--cache-reuse"
+      - "64"
       - "--jinja"
       - "--parallel"
-      - "2"
+      - "8"
     volumes:
       - ${PRIVOID_MODELS_HOST_DIR:-./models}:/models:ro
     expose:
@@ -129,10 +140,15 @@ services:
       - "-ngl"
       - "99"
       - "-c"
-      - "4096"
+      - "16384"
+      - "--flash-attn"
+      - "on"
+      - "--cont-batching"
+      - "--cache-reuse"
+      - "64"
       - "--jinja"
       - "--parallel"
-      - "2"
+      - "32"
     volumes:
       - ${PRIVOID_MODELS_HOST_DIR:-./models}:/models:ro
     expose:
@@ -292,7 +308,8 @@ services:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
-      RAYON_NUM_THREADS: "2"
+      RAYON_NUM_THREADS: "1"
+      PRIVOID_WORKERS: "4"
       PRIVOID_GATEWAY_API_KEY: ${PRIVOID_GATEWAY_API_KEY:-privoid-local-key}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

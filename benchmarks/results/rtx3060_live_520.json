@@ -4,54 +4,54 @@
   "blocked_injections": 26,
   "expected_injections": 26,
   "injection_catch_rate_pct": 100.0,
-  "local_routed_count": 211,
-  "cloud_routed_count": 283,
-  "local_route_pct": 42.71,
-  "cloud_route_pct": 57.29,
+  "local_routed_count": 223,
+  "cloud_routed_count": 271,
+  "local_route_pct": 45.14,
+  "cloud_route_pct": 54.86,
   "router_modes_observed": {
     "neural_34m": 494
   },
-  "pii_entities_redacted": 809,
-  "overhead_p50_ms": 403.57,
-  "overhead_p95_ms": 2801.0,
-  "overhead_p99_ms": 3043.3,
-  "e2e_p50_ms": 1251.32,
-  "e2e_p95_ms": 3919.92,
-  "e2e_p99_ms": 4222.35,
+  "pii_entities_redacted": 485,
+  "overhead_p50_ms": 111.46,
+  "overhead_p95_ms": 254.88,
+  "overhead_p99_ms": 539.43,
+  "e2e_p50_ms": 2949.23,
+  "e2e_p95_ms": 4654.13,
+  "e2e_p99_ms": 4864.63,
   "stage_latencies_ms": {
     "guard": {
-      "p50_ms": 140.93,
-      "p95_ms": 290.26,
-      "p99_ms": 337.27
+      "p50_ms": 77.23,
+      "p95_ms": 233.37,
+      "p99_ms": 520.88
     },
     "redact": {
-      "p50_ms": 150.38,
-      "p95_ms": 2587.67,
-      "p99_ms": 2876.78
+      "p50_ms": 16.23,
+      "p95_ms": 53.62,
+      "p99_ms": 63.86
     },
     "route": {
-      "p50_ms": 23.27,
-      "p95_ms": 68.5,
-      "p99_ms": 77.85
+      "p50_ms": 16.31,
+      "p95_ms": 52.85,
+      "p99_ms": 56.06
     },
     "inference": {
-      "p50_ms": 830.77,
-      "p95_ms": 1300.04,
-      "p99_ms": 1358.2
+      "p50_ms": 2925.32,
+      "p95_ms": 4533.1,
+      "p99_ms": 4759.83
     },
     "restore": {
       "p50_ms": 0.0,
-      "p95_ms": 0.44,
-      "p99_ms": 1.61
+      "p95_ms": 0.04,
+      "p99_ms": 0.05
     }
   },
-  "llm_tokens_per_sec_p50": 80.91,
-  "aggregate_completion_tokens_per_sec": 90.37,
-  "wall_clock_seconds": 300.85,
-  "total_prompt_tokens": 35632,
-  "total_completion_tokens": 27187,
-  "total_cost_saved_usd": 0.131744,
-  "projected_saved_per_100k_usd": 25.34,
-  "baseline_frontier_per_100k_usd": 69.41,
-  "cost_reduction_pct": 36.51
+  "llm_tokens_per_sec_p50": 18.38,
+  "aggregate_completion_tokens_per_sec": 135.94,
+  "wall_clock_seconds": 198.55,
+  "total_prompt_tokens": 34513,
+  "total_completion_tokens": 26990,
+  "total_cost_saved_usd": 0.14296,
+  "projected_saved_per_100k_usd": 27.49,
+  "baseline_frontier_per_100k_usd": 68.5,
+  "cost_reduction_pct": 40.13
 }

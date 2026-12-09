@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -116,6 +117,7 @@ def build_runtime(
         vault=active_vault,
         http_client=shared_client,
         vault_ttl_seconds=config.vault.ttl_seconds,
+        models_dir=config.models_dir,
     )
     router = ComplexityRouter(config=config, http_client=shared_client)
 
@@ -128,6 +130,7 @@ def build_runtime(
         timeout_seconds=local_cfg.timeout_seconds,
         max_retries=local_cfg.max_retries,
         enable_retries=False,
+        cache_prompt=True,
     )
     cloud_backend = _build_cloud_backend(config=config, http_client=shared_client)
 
@@ -226,6 +229,7 @@ def create_app(
             mode=resolved_config.gateway.mode,
             guard_enabled=resolved_config.guard.enabled,
             pii_redaction_enabled=resolved_config.pii_redaction.enabled,
+            redact_backend=runtime.redactor.backend_mode,
             router_enabled=resolved_config.router.enabled,
             router_backend=runtime.router.backend_mode,
             cloud_backend_initialized=runtime.cloud_backend is not None,
@@ -405,11 +409,13 @@ def create_default_app() -> FastAPI:
 def cli() -> None:
     """CLI entrypoint (`privoid-gateway`)."""
     cfg = load_config()
+    workers = max(1, int(os.environ.get("PRIVOID_WORKERS", "1")))
     uvicorn.run(
         "privoid_gateway.main:create_default_app",
         factory=True,
         host=cfg.gateway.host,
         port=cfg.gateway.port,
+        workers=workers,
         log_config=None,
     )
 

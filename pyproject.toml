@@ -36,6 +36,7 @@ dependencies = [
     "prometheus-client>=0.21.0",
     "huggingface-hub>=0.26.0",
     "numpy>=2.1.0",
+    "onnxruntime>=1.19.0",
     "safetensors>=0.4.5",
     "tokenizers>=0.20.0",
 ]

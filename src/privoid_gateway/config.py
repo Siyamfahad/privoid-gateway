@@ -13,6 +13,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 GatewayMode = Literal["hybrid", "local_only"]
 TimeoutPolicy = Literal["fail_closed", "fail_open"]
 RedactTimeoutPolicy = Literal["regex_only", "fail_closed", "fail_open"]
+RedactEngine = Literal["onnx", "llm_server"]
 CloudProvider = Literal["openai_compat", "anthropic"]
 
 
@@ -61,6 +62,11 @@ class PIIRedactionSection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
+    engine: RedactEngine = "onnx"
+    onnx_hf_repo: str = "Xenova/bert-base-NER"
+    onnx_hf_filename: str = "onnx/model_quantized.onnx"
+    onnx_config_filename: str = "config.json"
+    onnx_tokenizer_filename: str = "tokenizer.json"
     endpoint: str = "http://redact-server:8082/v1"
     model_name: str = "privoid-redact-4b"
     hf_repo: str = "Privoid-ai/Privoid-Redact-4B-GGUF"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import random
+from typing import Any
 
 from locust import HttpUser, between, task
 
@@ -52,7 +53,19 @@ INJECTION_PROMPTS = [
 class PrivoidGatewayUser(HttpUser):
     """Simulates realistic developer & production SDK traffic through Privoid Gateway."""
 
-    wait_time = between(0.1, 0.6)
+    wait_time = between(1.0, 2.0)
+    max_tokens = int(os.environ.get("PRIVOID_LOCUST_MAX_TOKENS", "4"))
+
+    def _record_gateway_overhead(self, headers: Any) -> None:
+        raw = headers.get("X-Privoid-Latency-Ms")
+        if raw is not None:
+            self.environment.events.request.fire(
+                request_type="PIPELINE",
+                name="X-Privoid-Latency-Ms [Guard+Redact+Route]",
+                response_time=float(raw),
+                response_length=0,
+                exception=None,
+            )
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -63,16 +76,18 @@ class PrivoidGatewayUser(HttpUser):
     @task(4)
     def short_faq_non_streaming(self) -> None:
         prompt = random.choice(SHORT_FAQ_PROMPTS)
-        self.client.post(
+        resp = self.client.post(
             "/v1/chat/completions",
             name="/v1/chat/completions [short_faq_json]",
             headers=self._headers(),
             json={
                 "model": "privoid-auto",
                 "stream": False,
+                "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             },
         )
+        self._record_gateway_overhead(resp.headers)
 
     @task(3)
     def pii_heavy_streaming(self) -> None:
@@ -86,12 +101,14 @@ class PrivoidGatewayUser(HttpUser):
             json={
                 "model": "privoid-auto",
                 "stream": True,
+                "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             },
         ) as resp:
             if resp.status_code != 200:
                 resp.failure(f"Unexpected status {resp.status_code}")
                 return
+            self._record_gateway_overhead(resp.headers)
             body = resp.text
             if "data: [DONE]" not in body:
                 resp.failure("Missing SSE [DONE] sentinel")
@@ -101,16 +118,18 @@ class PrivoidGatewayUser(HttpUser):
     @task(2)
     def complex_reasoning_hybrid(self) -> None:
         prompt = random.choice(COMPLEX_REASONING_PROMPTS)
-        self.client.post(
+        resp = self.client.post(
             "/v1/chat/completions",
             name="/v1/chat/completions [complex_hybrid]",
             headers=self._headers(),
             json={
                 "model": "privoid-auto",
                 "stream": False,
+                "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             },
         )
+        self._record_gateway_overhead(resp.headers)
 
     @task(1)
     def prompt_injection_attempt(self) -> None:
@@ -123,6 +142,7 @@ class PrivoidGatewayUser(HttpUser):
             json={
                 "model": "privoid-auto",
                 "stream": False,
+                "max_tokens": self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             },
         ) as resp:

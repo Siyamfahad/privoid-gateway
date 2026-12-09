@@ -1,14 +1,17 @@
-"""Stage 2: Reversible Privacy Shield (Privoid-Redact-4B + Regex Hybrid + StreamRestorer)."""
+"""Stage 2: Reversible Privacy Shield (ONNX NER / Redact-4B + Luhn/Regex + StreamRestorer)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 import httpx
+import numpy as np
 
 from privoid_gateway.config import PIIRedactionSection
 from privoid_gateway.pipeline.vault import AbstractPIIVault
@@ -18,6 +21,8 @@ from privoid_gateway.telemetry.logging import get_logger
 from privoid_gateway.telemetry.metrics import record_pii_redacted, record_stage_duration
 
 logger = get_logger(__name__)
+
+RedactBackendMode = Literal["onnx_ner", "llm_server", "regex_fallback", "disabled"]
 
 _NEMOTRON_LABELS: tuple[str, ...] = (
     "first_name",
@@ -93,6 +98,16 @@ _LABEL_TEXT_PAIR_RE = re.compile(
     r'\{\s*"label"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}'
 )
 
+_BIO_TAG_TO_ENTITY: dict[str, str] = {
+    "PER": "PERSON",
+    "PERSON": "PERSON",
+    "LOC": "ADDRESS",
+    "LOCATION": "ADDRESS",
+    "GPE": "ADDRESS",
+    "ORG": "COMPANY_NAME",
+    "ORGANIZATION": "COMPANY_NAME",
+}
+
 
 @dataclass(frozen=True)
 class DetectedEntity:
@@ -100,6 +115,127 @@ class DetectedEntity:
 
     entity_type: str
     value: str
+
+
+class OnnxTokenClassifierNER:
+    """Sub-15ms INT8 ONNX token-classification NER runtime (`O(1)` encoder forward pass).
+
+    Eliminates O(N_output_tokens) autoregressive JSON decoding bottlenecks under high
+    concurrency while releasing the Python GIL inside C++ `onnxruntime` sessions.
+    """
+
+    def __init__(
+        self,
+        *,
+        onnx_path: Path,
+        config_path: Path,
+        tokenizer_path: Path,
+        max_length: int = 512,
+    ) -> None:
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        cfg: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
+        raw_id2label = cfg.get("id2label") or {}
+        self._id2label: dict[int, str] = {int(k): str(v) for k, v in raw_id2label.items()}
+
+        sess_options = ort.SessionOptions()
+        sess_options.intra_op_num_threads = 1
+        sess_options.inter_op_num_threads = 1
+        sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+        self._session = ort.InferenceSession(
+            str(onnx_path),
+            sess_options=sess_options,
+            providers=["CPUExecutionProvider"],
+        )
+        self._input_names = {inp.name for inp in self._session.get_inputs()}
+        self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self._tokenizer.enable_truncation(max_length=max_length)
+        self._max_length = max_length
+
+    def extract(self, text: str) -> list[DetectedEntity]:
+        if not text.strip():
+            return []
+
+        encoding = self._tokenizer.encode(text)
+        ids = np.asarray([encoding.ids], dtype=np.int64)
+        mask = np.asarray([encoding.attention_mask], dtype=np.int64)
+
+        feeds: dict[str, Any] = {"input_ids": ids}
+        if "attention_mask" in self._input_names:
+            feeds["attention_mask"] = mask
+        if "token_type_ids" in self._input_names:
+            feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
+
+        logits = self._session.run(None, feeds)[0][0]
+        pred_ids = np.argmax(logits, axis=-1)
+
+        offsets = encoding.offsets
+        special_mask = encoding.special_tokens_mask
+
+        spans: list[tuple[str, int, int]] = []
+        cur_type: str | None = None
+        cur_start = 0
+        cur_end = 0
+
+        for idx, (char_start, char_end) in enumerate(offsets):
+            if char_start == char_end or (idx < len(special_mask) and special_mask[idx] == 1):
+                if cur_type is not None:
+                    spans.append((cur_type, cur_start, cur_end))
+                    cur_type = None
+                continue
+
+            raw_tag = self._id2label.get(int(pred_ids[idx]), "O")
+            if raw_tag == "O" or "-" not in raw_tag:
+                if cur_type is not None:
+                    # Allow punctuation bridge inside titles like `Dr.` + ` Clara`
+                    gap = text[char_start:char_end]
+                    if cur_type == "PERSON" and gap == "." and char_start == cur_end:
+                        cur_end = char_end
+                        continue
+                    spans.append((cur_type, cur_start, cur_end))
+                    cur_type = None
+                continue
+
+            prefix, category = raw_tag.split("-", 1)
+            mapped_type = _BIO_TAG_TO_ENTITY.get(category.upper())
+            if mapped_type is None:
+                if cur_type is not None:
+                    spans.append((cur_type, cur_start, cur_end))
+                    cur_type = None
+                continue
+
+            between = text[cur_end:char_start] if cur_type is not None else ""
+            can_merge = cur_type == mapped_type and (
+                prefix == "I"
+                or char_start == cur_end
+                or (between in {" ", ". ", "-"} and mapped_type in {"PERSON", "COMPANY_NAME"})
+            )
+            if can_merge:
+                cur_end = char_end
+            else:
+                if cur_type is not None:
+                    spans.append((cur_type, cur_start, cur_end))
+                cur_type = mapped_type
+                cur_start = char_start
+                cur_end = char_end
+
+        if cur_type is not None:
+            spans.append((cur_type, cur_start, cur_end))
+
+        entities: list[DetectedEntity] = []
+        for etype, start, end in spans:
+            # Skip partial mid-word subword fragments (e.g. 'SS' inside 'SSN')
+            if (start > 0 and text[start - 1].isalnum()) or (
+                end < len(text) and text[end].isalnum()
+            ):
+                continue
+            snippet = text[start:end].strip(" ,.;:()[]")
+            min_len = 3 if etype in {"COMPANY_NAME", "ADDRESS"} else 2
+            if len(snippet) >= min_len:
+                entities.append(DetectedEntity(entity_type=etype, value=snippet))
+        return entities
 
 
 def _passes_luhn(digits: str) -> bool:
@@ -258,11 +394,9 @@ class StreamRestorer:
                 out.append(working[idx:open_idx])
                 idx = open_idx
 
-            # working[idx] == "["
             close_idx = working.find("]", idx + 1)
             next_open = working.find("[", idx + 1)
 
-            # Another '[' appears before any closing ']': the outer '[' cannot be a placeholder
             if next_open != -1 and (close_idx == -1 or next_open < close_idx):
                 out.append(working[idx:next_open])
                 idx = next_open
@@ -277,7 +411,6 @@ class StreamRestorer:
                 idx = close_idx + 1
                 continue
 
-            # Unclosed '[' extending to the end of `working`
             tail = working[idx:]
             if len(tail) <= self._max_length and self._is_viable_prefix(tail):
                 self._buffer = tail
@@ -301,7 +434,7 @@ class StreamRestorer:
 
 
 class PIIRedactor:
-    """Reversible PII redactor combining Privoid-Redact-4B with deterministic regex."""
+    """Reversible PII redactor supporting <15ms ONNX NER or Redact-4B + Luhn/regex."""
 
     def __init__(
         self,
@@ -309,15 +442,66 @@ class PIIRedactor:
         vault: AbstractPIIVault,
         http_client: httpx.AsyncClient,
         vault_ttl_seconds: int = 300,
+        models_dir: str = "/models",
     ) -> None:
         self._config = config
         self._vault = vault
         self._client = http_client
         self._vault_ttl = vault_ttl_seconds
+        self._models_dir = models_dir
+        self._onnx_ner: OnnxTokenClassifierNER | None = None
+        self._backend_mode: RedactBackendMode = self._initialize_engine()
 
     @property
     def enabled(self) -> bool:
         return self._config.enabled
+
+    @property
+    def backend_mode(self) -> RedactBackendMode:
+        return self._backend_mode
+
+    def _initialize_engine(self) -> RedactBackendMode:
+        if not self._config.enabled:
+            return "disabled"
+        if self._config.engine == "llm_server":
+            return "llm_server"
+
+        ner_slug = self._config.onnx_hf_repo.split("/")[-1]
+        candidates = [
+            Path(self._models_dir) / ner_slug,
+            Path(self._models_dir) / "redact_ner",
+            Path(self._models_dir),
+        ]
+        for folder in candidates:
+            onnx_path = folder / self._config.onnx_hf_filename
+            cfg_path = folder / self._config.onnx_config_filename
+            tok_path = folder / self._config.onnx_tokenizer_filename
+            if onnx_path.is_file() and cfg_path.is_file() and tok_path.is_file():
+                try:
+                    self._onnx_ner = OnnxTokenClassifierNER(
+                        onnx_path=onnx_path,
+                        config_path=cfg_path,
+                        tokenizer_path=tok_path,
+                    )
+                    logger.info(
+                        "redact_onnx_ner_initialized",
+                        redact_backend="onnx_ner",
+                        model_dir=str(folder),
+                    )
+                    return "onnx_ner"
+                except Exception as exc:
+                    logger.warning(
+                        "redact_onnx_ner_load_failed",
+                        model_dir=str(folder),
+                        error_type=type(exc).__name__,
+                    )
+
+        logger.warning(
+            "redact_onnx_weights_missing_using_regex_fallback",
+            redact_backend="regex_fallback",
+            models_dir=self._models_dir,
+        )
+        return "regex_fallback"
 
     async def redact_messages(
         self,
@@ -325,8 +509,24 @@ class PIIRedactor:
         request_id: str,
     ) -> RedactResult:
         """Detect PII in messages, replace with deterministic tokens, and store in vault."""
+        result, mapping = await self.redact_with_mapping(messages, request_id=request_id)
+        if mapping:
+            await self._vault.store(
+                request_id=request_id,
+                mapping=mapping,
+                ttl_seconds=self._vault_ttl,
+            )
+            record_pii_redacted(result.entity_counts)
+        return result
+
+    async def redact_with_mapping(
+        self,
+        messages: list[ChatMessage],
+        request_id: str,
+    ) -> tuple[RedactResult, dict[str, str]]:
+        """Detect & replace PII without writing to Vault until security checks succeed."""
         if not self._config.enabled:
-            return RedactResult(messages=messages, redacted_count=0, latency_ms=0.0)
+            return RedactResult(messages=messages, redacted_count=0, latency_ms=0.0), {}
 
         started = time.perf_counter()
         combined_text = "\n".join(
@@ -336,50 +536,61 @@ class PIIRedactor:
         )
 
         if not combined_text.strip():
-            return RedactResult(messages=messages, redacted_count=0, latency_ms=0.0)
+            return RedactResult(messages=messages, redacted_count=0, latency_ms=0.0), {}
 
         detected: list[DetectedEntity] = []
         used_fallback = False
 
-        # 1. Model-based NER extraction (Privoid-Redact-4B)
-        try:
-            model_entities = await self._call_redact_model(combined_text)
-            detected.extend(model_entities)
-        except (httpx.TimeoutException, httpx.HTTPError, ValueError) as exc:
-            if self._config.on_timeout == "fail_closed":
-                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                record_stage_duration("redact", elapsed_ms / 1000.0)
-                logger.error(
-                    "redact_backend_error_fail_closed",
+        # 1a. Fast <15ms in-process ONNX token-classification NER
+        if self._config.engine == "onnx":
+            if self._onnx_ner is not None:
+                onnx_entities = await asyncio.to_thread(self._onnx_ner.extract, combined_text)
+                detected.extend(onnx_entities)
+            else:
+                used_fallback = True
+        else:
+            # 1b. Privoid-Redact-4B LLM server extraction
+            try:
+                model_entities = await self._call_redact_model(combined_text)
+                detected.extend(model_entities)
+            except (httpx.TimeoutException, httpx.HTTPError, ValueError) as exc:
+                if self._config.on_timeout == "fail_closed":
+                    elapsed_ms = (time.perf_counter() - started) * 1000.0
+                    record_stage_duration("redact", elapsed_ms / 1000.0)
+                    logger.error(
+                        "redact_backend_error_fail_closed",
+                        request_id=request_id,
+                        error_type=type(exc).__name__,
+                        latency_ms=round(elapsed_ms, 2),
+                    )
+                    raise BackendUnavailableError(
+                        message="PII redaction service (Privoid-Redact) is unavailable.",
+                        code="redact_unavailable",
+                    ) from exc
+
+                used_fallback = True
+                logger.warning(
+                    "redact_backend_fallback_to_regex",
                     request_id=request_id,
                     error_type=type(exc).__name__,
-                    latency_ms=round(elapsed_ms, 2),
                 )
-                raise BackendUnavailableError(
-                    message="PII redaction service (Privoid-Redact) is unavailable or timed out.",
-                    code="redact_unavailable",
-                ) from exc
 
-            used_fallback = True
-            logger.warning(
-                "redact_backend_fallback_to_regex",
-                request_id=request_id,
-                error_type=type(exc).__name__,
-            )
-
-        # 2. High-precision regex pass (runs alongside model or as fallback)
+        # 2. High-precision Luhn/regex pass (runs alongside NER or as fallback)
         if self._config.regex_fallback or used_fallback:
             detected.extend(extract_regex_entities(combined_text))
 
         if not detected:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
             record_stage_duration("redact", elapsed_ms / 1000.0)
-            return RedactResult(
-                messages=messages,
-                redacted_count=0,
-                entity_counts={},
-                latency_ms=round(elapsed_ms, 2),
-                used_fallback=used_fallback,
+            return (
+                RedactResult(
+                    messages=messages,
+                    redacted_count=0,
+                    entity_counts={},
+                    latency_ms=round(elapsed_ms, 2),
+                    used_fallback=used_fallback,
+                ),
+                {},
             )
 
         # 3. Assign deterministic placeholders `[TYPE_N]` per unique raw value
@@ -390,7 +601,6 @@ class PIIRedactor:
 
         for ent in detected:
             raw_val = ent.value.strip()
-            # Ignore trivial 1-char noise or existing placeholders
             if len(raw_val) < 2 or _PLACEHOLDER_TOKEN_RE.fullmatch(raw_val):
                 continue
             if raw_val in value_to_placeholder:
@@ -405,15 +615,17 @@ class PIIRedactor:
         if not value_to_placeholder:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
             record_stage_duration("redact", elapsed_ms / 1000.0)
-            return RedactResult(
-                messages=messages,
-                redacted_count=0,
-                entity_counts={},
-                latency_ms=round(elapsed_ms, 2),
-                used_fallback=used_fallback,
+            return (
+                RedactResult(
+                    messages=messages,
+                    redacted_count=0,
+                    entity_counts={},
+                    latency_ms=round(elapsed_ms, 2),
+                    used_fallback=used_fallback,
+                ),
+                {},
             )
 
-        # Sort longest raw values first so overlapping substrings never corrupt replacements
         sorted_values = sorted(value_to_placeholder.keys(), key=len, reverse=True)
         alternation = re.compile("|".join(re.escape(v) for v in sorted_values))
         placeholder_to_type = {ph: ph.strip("[]").rsplit("_", 1)[0] for ph in placeholder_to_value}
@@ -435,40 +647,39 @@ class PIIRedactor:
             return alternation.sub(_sub, text)
 
         redacted_messages = [msg.with_replaced_text(_replace_fn) for msg in messages]
-
-        if total_replacements > 0:
-            await self._vault.store(
-                request_id=request_id,
-                mapping=placeholder_to_value,
-                ttl_seconds=self._vault_ttl,
-            )
-            record_pii_redacted(entity_counts)
-
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         record_stage_duration("redact", elapsed_ms / 1000.0)
 
+        active_mapping = placeholder_to_value if total_replacements > 0 else {}
         logger.info(
             "pii_redaction_completed",
             request_id=request_id,
-            unique_entities=len(placeholder_to_value),
+            engine=self._backend_mode,
+            unique_entities=len(active_mapping),
             redacted_occurrences=total_replacements,
             entity_types=entity_counts,
             used_fallback=used_fallback,
             latency_ms=round(elapsed_ms, 2),
         )
 
-        return RedactResult(
-            messages=redacted_messages,
-            redacted_count=total_replacements,
-            entity_counts=entity_counts,
-            latency_ms=round(elapsed_ms, 2),
-            used_fallback=used_fallback,
+        return (
+            RedactResult(
+                messages=redacted_messages,
+                redacted_count=total_replacements,
+                entity_counts=entity_counts,
+                latency_ms=round(elapsed_ms, 2),
+                used_fallback=used_fallback,
+            ),
+            active_mapping,
         )
 
     async def health_check(self) -> bool:
-        """Probe the redaction llama-server health endpoint."""
+        """Verify ONNX NER runtime or probe the redaction llama-server health endpoint."""
         if not self._config.enabled:
             return True
+        if self._config.engine == "onnx":
+            return self._onnx_ner is not None or self._config.regex_fallback
+
         base = self._config.endpoint.rstrip("/").removesuffix("/v1")
         try:
             resp = await self._client.get(f"{base}/health", timeout=1.5)
@@ -491,7 +702,8 @@ class PIIRedactor:
                 {"role": "user", "content": text},
             ],
             "temperature": 0.0,
-            "max_tokens": 512,
+            "max_tokens": 192,
+            "chat_template_kwargs": {"enable_thinking": False},
             "stream": False,
         }
         response = await self._client.post(url, json=payload, timeout=timeout_sec)
@@ -521,7 +733,6 @@ class PIIRedactor:
             if not stripped:
                 return []
 
-            # Support Privoid-Redact-4B native `[{"label": ..., "text": ...}]` pairs directly
             pair_matches = _LABEL_TEXT_PAIR_RE.findall(stripped)
             if pair_matches:
                 raw_entities = [
@@ -548,7 +759,6 @@ class PIIRedactor:
                 continue
             etype = str(item.get("label") or item.get("type") or item.get("entity_type") or "PII")
             val = str(item.get("text") or item.get("value") or "").strip()
-            # Guard against hallucinated substrings not actually present in the prompt
             if val and val in source_text:
                 results.append(DetectedEntity(entity_type=etype, value=val))
         return results

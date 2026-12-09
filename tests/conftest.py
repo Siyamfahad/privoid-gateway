@@ -42,6 +42,7 @@ def sample_config() -> PrivoidConfig:
         ),
         pii_redaction=PIIRedactionSection(
             enabled=True,
+            engine="llm_server",
             endpoint="http://redact.test/v1",
             model_name="privoid-redact-4b",
             timeout_ms=1500,

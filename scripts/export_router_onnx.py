@@ -61,6 +61,7 @@ def export_and_verify(model_dir: Path, output_path: Path, tol: float = 1e-4) -> 
             "logits": {0: "batch"},
         },
         opset_version=17,
+        dynamo=False,
     )
 
     with torch.no_grad():
